@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
+// SPDX-License-Identifier: Apache-2.0
+
+package context
+
+import (
+	"testing"
+	"time"
+
+	"github.com/omec-project/openapi/v2/models"
+)
+
+// The snapshot carries the UE's NR cell and tracking area for the interception records'
+// location, and whether the UE is connected, which decides whether that location is current.
+// A RanUe keeps each RAT's last report, so the snapshot reports the NR location only while it
+// is the newer: a UE that moved to an E-UTRA cell would otherwise be placed in the NR cell it
+// left.
+func TestTheSnapshotCarriesTheUEsCurrentNRLocation(t *testing.T) {
+	plmn := models.PlmnId{Mcc: "208", Mnc: "93"}
+	earlier := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	later := earlier.Add(time.Minute)
+	nrAt := func(ts *time.Time) *models.NrLocation {
+		nr := models.NewNrLocation(*models.NewTai(plmn, "000001"), *models.NewNcgi(plmn, "000000010"))
+		nr.UeLocationTimestamp = ts
+		return nr
+	}
+	eutraAt := func(ts time.Time) *models.EutraLocation {
+		eutra := models.NewEutraLocation(*models.NewTai(plmn, "000002"), *models.NewEcgi(plmn, "0000001"))
+		eutra.UeLocationTimestamp = &ts
+		return eutra
+	}
+
+	for _, tc := range []struct {
+		name   string
+		loc    models.UserLocation
+		wantNR bool
+	}{
+		{"no location", models.UserLocation{}, false},
+		{"an NR cell", models.UserLocation{NrLocation: nrAt(&later)}, true},
+		{"an NR cell after an E-UTRA one", models.UserLocation{NrLocation: nrAt(&later), EutraLocation: eutraAt(earlier)}, true},
+		{"an E-UTRA cell after an NR one", models.UserLocation{NrLocation: nrAt(&earlier), EutraLocation: eutraAt(later)}, false},
+		{"an E-UTRA cell after an NR one with no time", models.UserLocation{NrLocation: nrAt(nil), EutraLocation: eutraAt(later)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ue := &AmfUe{}
+			ue.init()
+			ue.SetLocation(tc.loc)
+
+			got := ue.IdentitySnapshot().NrLocation
+			if !tc.wantNR {
+				if got != nil {
+					t.Fatalf("the snapshot reports the NR location %+v, want none", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("the snapshot reports no NR location, want the UE's NR cell")
+			}
+			if got.Tai.PlmnId != plmn || got.Tai.Tac != "000001" ||
+				got.Ncgi.PlmnId != plmn || got.Ncgi.NrCellId != "000000010" {
+				t.Errorf("the snapshot reports %+v, want TAI 208-93/000001 and cell 000000010", *got)
+			}
+		})
+	}
+}
+
+func TestTheSnapshotSaysWhetherTheUEIsConnected(t *testing.T) {
+	ue := &AmfUe{}
+	ue.init()
+	if ue.IdentitySnapshot().Connected3gpp {
+		t.Fatal("a UE with no N2 connection is reported connected")
+	}
+	ue.RanUe[models.ACCESSTYPE__3_GPP_ACCESS] = &RanUe{}
+	if !ue.IdentitySnapshot().Connected3gpp {
+		t.Error("a UE with an N2 connection over 3GPP access is reported not connected")
+	}
+}
