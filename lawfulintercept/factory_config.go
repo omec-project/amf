@@ -18,7 +18,7 @@ func ConfigFromFactory(li *factory.Li, blockErr error) Config {
 	return Config{
 		BlockError: blockErr,
 		X1Listen:   li.X1Listen, MDF2: li.MDF2, NEID: li.NEID,
-		Cert: li.Cert, Key: li.Key, CACert: li.CACert,
+		Cert: li.Cert, Key: li.Key, CACert: li.CACert, TLSMinVersion: li.TLSMinVersion,
 		Destinations: dests,
 		AdmfURL:      li.AdmfURL, AdmfID: li.AdmfID, KeepaliveTimeout: li.KeepaliveTimeout,
 		KeepaliveTimeP1:        li.KeepaliveTimeP1,
