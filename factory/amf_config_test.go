@@ -431,3 +431,31 @@ configuration:
 		}
 	})
 }
+
+// TestLiTLSMinVersionIsAKeyOfTheLiBlock: the strict decode refuses a key it does not model,
+// which stops interception, so tlsMinVersion has to be one it models and carries as written.
+// Whether the value is a TLS version is the interception subsystem's to judge, at start.
+func TestLiTLSMinVersionIsAKeyOfTheLiBlock(t *testing.T) {
+	orig := AmfConfig
+	t.Cleanup(func() { AmfConfig = orig; liBlockErr = nil })
+
+	path := filepath.Join(t.TempDir(), "amfcfg.yaml")
+	body := `configuration:
+  li:
+    x1Listen: ":8443"
+    neId: amf-1
+    tlsMinVersion: "1.2"
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if err := InitConfigFactory(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := LiBlockError(); err != nil {
+		t.Fatalf("li block refused: %v", err)
+	}
+	if got := AmfConfig.Configuration.Li.TLSMinVersion; got != "1.2" {
+		t.Errorf("tlsMinVersion = %q, want \"1.2\"", got)
+	}
+}

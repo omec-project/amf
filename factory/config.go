@@ -180,6 +180,9 @@ type Li struct {
 	Cert     string `yaml:"cert"`     // X0 LI PKI: this NE's certificate
 	Key      string `yaml:"key"`      // its private key
 	CACert   string `yaml:"caCert"`   // the LI CA trust anchor
+	// TLSMinVersion is the lowest TLS version X1 and X2 accept, in both roles: "1.3" (the
+	// default when unset) or "1.2", for an ADMF or mediation function that cannot do TLS 1.3.
+	TLSMinVersion string `yaml:"tlsMinVersion"`
 
 	// Destinations declares DID→endpoint mappings for delivery destinations agreed
 	// out of band. A task naming one of these DIDs is delivered to it exactly as if
