@@ -1,5 +1,4 @@
-// Copyright (c) 2026 Intel Corporation
-
+// Copyright (C) 2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 // SPDX-License-Identifier: Apache-2.0
@@ -1030,30 +1029,9 @@ func BuildInitialContextSetupRequest(
 	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.InitialContextSetupRequestIEsPresentUESecurityCapabilities
-	ie.Value.UESecurityCapabilities = new(ngapType.UESecurityCapabilities)
-
-	ueSecurityCapabilities := ie.Value.UESecurityCapabilities
-	nrEncryptionAlgorighm := []byte{0x00, 0x00}
-
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA1_128_5G() << 7
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA2_128_5G() << 6
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA3_128_5G() << 5
-	ueSecurityCapabilities.NRencryptionAlgorithms.Value = ngapConvert.ByteToBitString(nrEncryptionAlgorighm, 16)
-
-	nrIntegrityAlgorithm := []byte{0x00, 0x00}
-
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA1_128_5G() << 7
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA2_128_5G() << 6
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA3_128_5G() << 5
-
-	ueSecurityCapabilities.NRintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(nrIntegrityAlgorithm, 16)
-
-	// only support NR algorithms
-	eutraEncryptionAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAencryptionAlgorithms.Value = ngapConvert.ByteToBitString(eutraEncryptionAlgorithm, 16)
-
-	eutraIntegrityAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(eutraIntegrityAlgorithm, 16)
+	// TS 38.413 9.3.1.86: the stored capabilities, neither modified nor truncated.
+	ueSecurityCapabilities := amfUe.NgapUESecurityCapabilities()
+	ie.Value.UESecurityCapabilities = &ueSecurityCapabilities
 
 	initialContextSetupRequestIEs.List = append(initialContextSetupRequestIEs.List, ie)
 
@@ -1495,28 +1473,9 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.HandoverRequestIEsPresentUESecurityCapabilities
-	ie.Value.UESecurityCapabilities = new(ngapType.UESecurityCapabilities)
-
-	ueSecurityCapabilities := ie.Value.UESecurityCapabilities
-
-	nrEncryptionAlgorighm := []byte{0x00, 0x00}
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA1_128_5G() << 7
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA2_128_5G() << 6
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA3_128_5G() << 5
-	ueSecurityCapabilities.NRencryptionAlgorithms.Value = ngapConvert.ByteToBitString(nrEncryptionAlgorighm, 16)
-
-	nrIntegrityAlgorithm := []byte{0x00, 0x00}
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA1_128_5G() << 7
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA2_128_5G() << 6
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA3_128_5G() << 5
-	ueSecurityCapabilities.NRintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(nrIntegrityAlgorithm, 16)
-
-	// only support NR algorithms
-	eutraEncryptionAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAencryptionAlgorithms.Value = ngapConvert.ByteToBitString(eutraEncryptionAlgorithm, 16)
-
-	eutraIntegrityAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(eutraIntegrityAlgorithm, 16)
+	// TS 38.413 9.3.1.86: the stored capabilities, neither modified nor truncated.
+	ueSecurityCapabilities := amfUe.NgapUESecurityCapabilities()
+	ie.Value.UESecurityCapabilities = &ueSecurityCapabilities
 
 	handoverRequestIEs.List = append(handoverRequestIEs.List, ie)
 
@@ -1686,27 +1645,9 @@ func BuildPathSwitchRequestAcknowledge(
 	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.PathSwitchRequestAcknowledgeIEsPresentUESecurityCapabilities
-	ie.Value.UESecurityCapabilities = new(ngapType.UESecurityCapabilities)
-
-	ueSecurityCapabilities := ie.Value.UESecurityCapabilities
-	nrEncryptionAlgorighm := []byte{0x00, 0x00}
-	nrEncryptionAlgorighm[0] |= ue.AmfUe.UESecurityCapability.GetEA1_128_5G() << 7
-	nrEncryptionAlgorighm[0] |= ue.AmfUe.UESecurityCapability.GetEA2_128_5G() << 6
-	nrEncryptionAlgorighm[0] |= ue.AmfUe.UESecurityCapability.GetEA3_128_5G() << 5
-	ueSecurityCapabilities.NRencryptionAlgorithms.Value = ngapConvert.ByteToBitString(nrEncryptionAlgorighm, 16)
-
-	nrIntegrityAlgorithm := []byte{0x00, 0x00}
-	nrIntegrityAlgorithm[0] |= ue.AmfUe.UESecurityCapability.GetIA1_128_5G() << 7
-	nrIntegrityAlgorithm[0] |= ue.AmfUe.UESecurityCapability.GetIA2_128_5G() << 6
-	nrIntegrityAlgorithm[0] |= ue.AmfUe.UESecurityCapability.GetIA3_128_5G() << 5
-	ueSecurityCapabilities.NRintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(nrIntegrityAlgorithm, 16)
-
-	// only support NR algorithms
-	eutraEncryptionAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAencryptionAlgorithms.Value = ngapConvert.ByteToBitString(eutraEncryptionAlgorithm, 16)
-
-	eutraIntegrityAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(eutraIntegrityAlgorithm, 16)
+	// TS 38.413 9.3.1.86: the stored capabilities, neither modified nor truncated.
+	ueSecurityCapabilities := ue.AmfUe.NgapUESecurityCapabilities()
+	ie.Value.UESecurityCapabilities = &ueSecurityCapabilities
 
 	pathSwitchRequestAckIEs.List = append(pathSwitchRequestAckIEs.List, ie)
 

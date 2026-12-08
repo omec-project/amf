@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022-present Intel Corporation
+// Copyright (C) 2022-2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -251,6 +251,13 @@ func (ranUe *RanUe) listedAt() (*AmfRan, int64) {
 	return ranUe.Ran, ranUe.RanUeNgapId
 }
 
+// ServingRan returns the RAN this RanUe is listed on, read under the same lock SetRan and
+// SwitchToRan take.
+func (ranUe *RanUe) ServingRan() *AmfRan {
+	ran, _ := ranUe.listedAt()
+	return ran
+}
+
 // SetRan points this RanUe at ran without any RanUeList/RanUePool bookkeeping -- callers that
 // already found this RanUe listed use it only to refresh the pointer. Synchronized with the
 // same lock listOn, markRemoved and listedAt use, so it cannot race their reads of Ran.
@@ -311,10 +318,16 @@ func (ranUe *RanUe) SwitchToRan(newRan *AmfRan, ranUeNgapId int64) error {
 
 	oldRan, oldRanUeNgapID := ranUe.listedAt()
 
-	// remove ranUe from oldRan
-	oldRan.ranStateMu.Lock()
-	delete(oldRan.RanUeList, oldRanUeNgapID)
-	oldRan.ranStateMu.Unlock()
+	// Remove ranUe from oldRan, but only its own entry: a RanUe restored from the datastore is
+	// listed on no RAN, and the RAN-UE-NGAP-ID it carries may since have been given to another
+	// UE there. A restored RanUe whose RAN has no NG connection to this AMF has no oldRan.
+	if oldRan != nil {
+		oldRan.ranStateMu.Lock()
+		if oldRan.RanUeList[oldRanUeNgapID] == ranUe {
+			delete(oldRan.RanUeList, oldRanUeNgapID)
+		}
+		oldRan.ranStateMu.Unlock()
+	}
 
 	// add ranUe to newRan, and switch to it
 	newRan.ranStateMu.Lock()

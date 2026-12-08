@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022-present Intel Corporation
+// Copyright (C) 2022-2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -10,8 +10,10 @@ package ngap
 import (
 	ctxt "context"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/omec-project/amf/consumer"
 	"github.com/omec-project/amf/context"
@@ -3371,46 +3373,44 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 		return
 	}
 
-	ranUe.SetRan(ran)
-	ran.Log.Debugf("AmfUeNgapID[%d] RanUeNgapID[%d]", ranUe.AmfUeNgapId, ranUe.RanUeNgapId)
-
-	amfUe := ranUe.AmfUe
+	// The UE's RAN association, RAN UE NGAP ID and {NH, NCC} change only once the path switch has
+	// succeeded: a request that is rejected leaves the UE on its source NG-RAN node. Its location
+	// is the exception once the request is accepted for processing, see UpdateLocation below.
+	amfUe := ranUe.GetAmfUe()
 	if amfUe == nil {
 		ranUe.Log.Errorln("AmfUe is nil")
 		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
 		return
 	}
 
-	if amfUe.SecurityContextIsValid() {
-		// Update NH
-		amfUe.UpdateNH()
-	} else {
+	if reason := pathSwitchNotApplicable(ran, ranUe, amfUe); reason != "" {
+		ran.Log.Warnf("rejecting Path Switch Request for AmfUeNgapID[%d] SUPI[%s]: %s",
+			sourceAMFUENGAPID.Value, amfUe.GetSupi(), reason)
+		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
+		return
+	}
+
+	if !amfUe.SecurityContextIsValid() {
 		ranUe.Log.Errorf("No Security Context : SUPI[%s]", amfUe.GetSupi())
 		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
 		return
 	}
 
 	if uESecurityCapabilities != nil {
-		// UESecurityCapabilities has CRITICALITY ignore in PathSwitchRequest
-		// (TS 38.413, PathSwitchRequestIEs). BIT STRING (SIZE(16,...)) must be
-		// at least 2 bytes; when the APER extension bit is set the decoder may
-		// return fewer bytes. Guard against that to avoid an index panic.
-		if len(uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes) < 2 ||
-			len(uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes) < 2 {
-			ran.Log.Warnln("UESecurityCapabilities bit string too short in PathSwitchRequest; ignoring IE per TS 38.413 PathSwitchRequestIEs criticality IGNORE")
-		} else {
-			amfUe.UESecurityCapability.SetEA1_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x80) >> 7)
-			amfUe.UESecurityCapability.SetEA2_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x40) >> 6)
-			amfUe.UESecurityCapability.SetEA3_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x20) >> 5)
-			amfUe.UESecurityCapability.SetIA1_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x80) >> 7)
-			amfUe.UESecurityCapability.SetIA2_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x40) >> 6)
-			amfUe.UESecurityCapability.SetIA3_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x20) >> 5)
-			// not support any E-UTRA algorithms
+		// TS 33.501 6.7.3.1: the AMF verifies the UE 5G security capabilities received from the
+		// target node against the ones it stores, and never replaces its own with them. On a
+		// mismatch it logs the event and sends its stored capabilities, NR and E-UTRA, in the
+		// acknowledgement, which BuildPathSwitchRequestAcknowledge always includes.
+		if mismatch := ueSecurityCapabilitiesMismatch(amfUe, uESecurityCapabilities); mismatch != "" {
+			ran.Log.Warnf("UE security capabilities in Path Switch Request for SUPI[%s] differ from the "+
+				"stored ones (%s); the stored capabilities are sent to the target (TS 33.501 6.7.3.1)",
+				amfUe.GetSupi(), mismatch)
 		}
 	}
 
-	ranUe.SetRanUeNgapId(rANUENGAPID.Value)
-
+	// The UE has already moved over the radio to the target cell, and the SMFs are told where it
+	// is in the updates below (TS 23.502 4.9.1.2.2 step 2), so its location is recorded now and
+	// is kept even if no PDU session can be switched.
 	ranUe.UpdateLocation(userLocationInformation)
 
 	var pduSessionResourceSwitchedList ngapType.PDUSessionResourceSwitchedList
@@ -3506,6 +3506,9 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 			ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
 			return
 		}
+		// TS 33.501 6.9.2.3.3: a fresh {NH, NCC} pair for the target, computed only once the
+		// switch is under way so a rejected request does not advance the key chain.
+		amfUe.UpdateNH()
 		context.StoreContextInDB(amfUe)
 		ngap_message.SendPathSwitchRequestAcknowledge(ranUe, pduSessionResourceSwitchedList,
 			pduSessionResourceReleasedListPSAck, false, nil, nil, nil)
@@ -3515,6 +3518,69 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 	} else {
 		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
 	}
+}
+
+// pathSwitchNotApplicable reports why a Path Switch Request from target for ranUe cannot be
+// an Xn based handover, or "" when it can. TS 23.502 4.9.1.2 has the procedure move a UE in
+// CM-CONNECTED state over 3GPP access from one NG-RAN node to another, so the UE must have an
+// N2 connection, ranUe must be that connection, and target must be a different node than the
+// one serving it. Without these checks any NG-RAN node could move an idle UE, a UE on another
+// access or a stale RanUe onto itself; with them, a request has to name the UE's live N2
+// connection, and the AMF still leaves the UE on its source node unless the switch succeeds.
+//
+// A RanUe restored from the datastore has no source RAN when its source NG-RAN node has no NG
+// connection to this AMF instance. That source cannot be told apart from the target or checked
+// for its access type, but the UE's 3GPP N2 connection is still the one named, so the switch is
+// allowed: rejecting it would fail every Xn handover that reaches another AMF instance.
+func pathSwitchNotApplicable(target *context.AmfRan, ranUe *context.RanUe, amfUe *context.AmfUe) string {
+	if target.AnType != models.ACCESSTYPE__3_GPP_ACCESS {
+		return fmt.Sprintf("the target RAN is on %q, Xn handover is for 3GPP access", target.AnType)
+	}
+	if amfUe.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS) != ranUe {
+		return "the UE is not CM-CONNECTED over 3GPP access through the named NG connection"
+	}
+	source := ranUe.ServingRan()
+	if source == nil {
+		return ""
+	}
+	if source == target {
+		return "the request comes from the NG-RAN node already serving the UE"
+	}
+	if source.AnType != models.ACCESSTYPE__3_GPP_ACCESS {
+		return fmt.Sprintf("the source RAN is on %q, Xn handover is for 3GPP access", source.AnType)
+	}
+	return ""
+}
+
+// ueSecurityCapabilitiesMismatch compares received with the UE Security Capabilities IE the AMF
+// builds from the UE 5G security capabilities it stores for amfUe -- the IE a Path Switch Request
+// Acknowledge carries back -- and describes the difference, or returns "" when they match. Each
+// bitmap is compared on the algorithms TS 38.413 9.3.1.86 defines, its first seven bits. A bitmap
+// shorter than the 16 bits the IE requires counts as a mismatch: the stored capabilities are sent.
+func ueSecurityCapabilitiesMismatch(amfUe *context.AmfUe, received *ngapType.UESecurityCapabilities) string {
+	stored := amfUe.NgapUESecurityCapabilities()
+	got, want := received, &stored
+	bitmaps := []struct {
+		name      string
+		got, want aper.BitString
+	}{
+		{"NR encryption", got.NRencryptionAlgorithms.Value, want.NRencryptionAlgorithms.Value},
+		{"NR integrity", got.NRintegrityProtectionAlgorithms.Value, want.NRintegrityProtectionAlgorithms.Value},
+		{"E-UTRA encryption", got.EUTRAencryptionAlgorithms.Value, want.EUTRAencryptionAlgorithms.Value},
+		{"E-UTRA integrity", got.EUTRAintegrityProtectionAlgorithms.Value, want.EUTRAintegrityProtectionAlgorithms.Value},
+	}
+	const definedAlgorithms = 0xfe // first to seventh bit
+	var mismatches []string
+	for _, b := range bitmaps {
+		if len(b.got.Bytes) < 2 || b.got.BitLength < 16 {
+			mismatches = append(mismatches, b.name+" bitmap too short")
+			continue
+		}
+		if gotAlgs, wantAlgs := b.got.Bytes[0]&definedAlgorithms, b.want.Bytes[0]&definedAlgorithms; gotAlgs != wantAlgs {
+			mismatches = append(mismatches, fmt.Sprintf("%s %#02x, stored %#02x", b.name, gotAlgs, wantAlgs))
+		}
+	}
+	return strings.Join(mismatches, "; ")
 }
 
 func HandleHandoverRequestAcknowledge(ctx ctxt.Context, ran *context.AmfRan, message *ngapType.NGAPPDU) {

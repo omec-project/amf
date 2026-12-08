@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Intel Corporation
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
@@ -6,6 +7,7 @@ package ngap
 import (
 	"bytes"
 	ctxt "context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -73,9 +75,21 @@ func pathSwitchRequestFor(ranUe *context.RanUe, ranUeNgapID int64, pduSessionID 
 func smfRemovingDuringTheSwitch(t *testing.T, ranUe *context.RanUe) string {
 	t.Helper()
 
-	smf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return smfSwitchingTheSession(t, func() {
 		if err := ranUe.Remove(); err != nil {
 			t.Errorf("removing the RanUe during the switch: %v", err)
+		}
+	})
+}
+
+// smfSwitchingTheSession returns the URI of an SMF that runs meanwhile, if not nil, and then
+// answers every update with a Path Switch Request Acknowledge Transfer, switching the session.
+func smfSwitchingTheSession(t *testing.T, meanwhile func()) string {
+	t.Helper()
+
+	smf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if meanwhile != nil {
+			meanwhile()
 		}
 
 		jsonData, err := json.Marshal(models.SmContextUpdatedData{
@@ -247,6 +261,313 @@ func TestPathSwitchRequestMissingMandatoryIdsIsAnsweredWithErrorIndication(t *te
 			}
 			if target.RanUeFindByRanUeNgapIDLocal(newRanUeNgapID) != nil {
 				t.Error("the rejected request left a RanUe on the target RAN")
+			}
+		})
+	}
+}
+
+// decodedReply decodes the one NGAP PDU conn received.
+func decodedReply(t *testing.T, conn *ngaputil.TestConn) *ngapType.NGAPPDU {
+	t.Helper()
+
+	sent := conn.Snapshot()
+	if len(sent) == 0 {
+		t.Fatal("the RAN received nothing")
+	}
+	pdu, err := libngap.Decoder(sent)
+	if err != nil {
+		t.Fatalf("decoding what the RAN received: %v", err)
+	}
+	return pdu
+}
+
+func isPathSwitchFailure(pdu *ngapType.NGAPPDU) bool {
+	return pdu.Present == ngapType.NGAPPDUPresentUnsuccessfulOutcome &&
+		pdu.UnsuccessfulOutcome.ProcedureCode.Value == ngapType.ProcedureCodePathSwitchRequest
+}
+
+func newTargetRan(anType models.AccessType) (*context.AmfRan, *ngaputil.TestConn) {
+	target := context.NewAmfRanDefault()
+	target.AnType = anType
+	conn := &ngaputil.TestConn{}
+	target.Conn = conn
+	return target, conn
+}
+
+// targetTac is the TAC of the cell a Path Switch Request in these tests reports the UE in.
+var targetTac = []byte{0x00, 0x00, 0x99}
+
+// withTargetLocation adds to request the User Location Information of the target cell, in PLMN
+// 208/93 and the tracking area targetTac.
+func withTargetLocation(request *ngapType.NGAPPDU) *ngapType.NGAPPDU {
+	plmn := aper.OctetString{0x02, 0xf8, 0x39}
+	ies := &request.InitiatingMessage.Value.PathSwitchRequest.ProtocolIEs
+	ies.List = append(ies.List, ngapType.PathSwitchRequestIEs{
+		Id: ngapType.ProtocolIEID{Value: ngapType.ProtocolIEIDUserLocationInformation},
+		Value: ngapType.PathSwitchRequestIEsValue{
+			Present: ngapType.PathSwitchRequestIEsPresentUserLocationInformation,
+			UserLocationInformation: &ngapType.UserLocationInformation{
+				Present: ngapType.UserLocationInformationPresentUserLocationInformationNR,
+				UserLocationInformationNR: &ngapType.UserLocationInformationNR{
+					NRCGI: ngapType.NRCGI{
+						PLMNIdentity:   ngapType.PLMNIdentity{Value: plmn},
+						NRCellIdentity: ngapType.NRCellIdentity{Value: aper.BitString{Bytes: []byte{0, 0, 0, 0, 0x10}, BitLength: 36}},
+					},
+					TAI: ngapType.TAI{
+						PLMNIdentity: ngapType.PLMNIdentity{Value: plmn},
+						TAC:          ngapType.TAC{Value: aper.OctetString(targetTac)},
+					},
+				},
+			},
+		},
+	})
+	return request
+}
+
+// A Path Switch Request that cannot be an Xn handover of the UE's live N2 connection, or that
+// switches none of the UE's PDU sessions, is answered with a Path Switch Request Failure, and the
+// UE stays on its source NG-RAN node with its RAN UE NGAP ID and {NH, NCC} as they were (TS 23.502
+// 4.9.1.2, TS 38.413 8.4.4.3). A request that is not an Xn handover leaves the UE's location as
+// it was too; one that is, but switches no PDU session, records the target cell the UE is in.
+func TestPathSwitchRequestThatIsNotAnXnHandoverLeavesTheUeOnItsSource(t *testing.T) {
+	const newRanUeNgapID = 1
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, source *context.AmfRan, ranUe *context.RanUe, amfUe *context.AmfUe) *context.AmfRan
+		// Whether the request is an Xn handover, which records the UE's location before the
+		// SMFs are asked to switch its PDU sessions.
+		locationUpdated bool
+	}{
+		{"from the NG-RAN node serving the UE", func(t *testing.T, source *context.AmfRan, _ *context.RanUe,
+			_ *context.AmfUe,
+		) *context.AmfRan {
+			return source
+		}, false},
+		{"from a non-3GPP access node", func(t *testing.T, _ *context.AmfRan, _ *context.RanUe,
+			_ *context.AmfUe,
+		) *context.AmfRan {
+			target, _ := newTargetRan(models.ACCESSTYPE_NON_3_GPP_ACCESS)
+			return target
+		}, false},
+		{"for an NG connection that is no longer the UE's", func(t *testing.T, _ *context.AmfRan,
+			_ *context.RanUe, amfUe *context.AmfUe,
+		) *context.AmfRan {
+			amfUe.DetachRanUe(models.ACCESSTYPE__3_GPP_ACCESS)
+			target, _ := newTargetRan(models.ACCESSTYPE__3_GPP_ACCESS)
+			return target
+		}, false},
+		{"switching no PDU session the UE has", func(t *testing.T, _ *context.AmfRan, _ *context.RanUe,
+			_ *context.AmfUe,
+		) *context.AmfRan {
+			target, _ := newTargetRan(models.ACCESSTYPE__3_GPP_ACCESS)
+			return target
+		}, true},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source, ranUe, amfUe := newReleasingUe(t, fmt.Sprintf("imsi-20893010000996%d", i),
+				context.UeContextN2NormalRelease, int64(960+i))
+			sourceConn := &ngaputil.TestConn{}
+			source.Conn = sourceConn
+			ranUeNgapIDBefore, nccBefore, tacBefore := ranUe.RanUeNgapId, amfUe.NCC, amfUe.GetTai().Tac
+
+			target := tt.setup(t, source, ranUe, amfUe)
+			conn, ok := target.Conn.(*ngaputil.TestConn)
+			if !ok {
+				t.Fatal("the target RAN has no test connection")
+			}
+			// PDU session 5 is not one of the UE's: a request that passes the checks fails there.
+			HandlePathSwitchRequest(ctxt.Background(), target,
+				withTargetLocation(pathSwitchRequestFor(ranUe, newRanUeNgapID, 5)))
+
+			if got := decodedReply(t, conn); !isPathSwitchFailure(got) {
+				t.Errorf("the requesting RAN received PDU type %d, want a Path Switch Request Failure", got.Present)
+			}
+			if ranUe.ServingRan() != source {
+				t.Error("the rejected request moved the RanUe to another RAN")
+			}
+			if ranUe.RanUeNgapId != ranUeNgapIDBefore {
+				t.Errorf("RanUeNgapId = %d, want %d unchanged", ranUe.RanUeNgapId, ranUeNgapIDBefore)
+			}
+			if amfUe.NCC != nccBefore {
+				t.Errorf("NCC = %d, want %d: a rejected request advanced the key chain", amfUe.NCC, nccBefore)
+			}
+			wantTac := tacBefore
+			if tt.locationUpdated {
+				wantTac = hex.EncodeToString(targetTac)
+			}
+			if got := amfUe.GetTai().Tac; got != wantTac {
+				t.Errorf("the UE's TAC = %q, want %q", got, wantTac)
+			}
+			if target != source && target.RanUeFindByRanUeNgapIDLocal(newRanUeNgapID) != nil {
+				t.Error("the rejected request left a RanUe on the requesting RAN")
+			}
+			if source.RanUeFindByRanUeNgapIDLocal(ranUeNgapIDBefore) != ranUe {
+				t.Error("the source RAN lost the UE's NG connection")
+			}
+		})
+	}
+}
+
+// pathSwitchableUe returns, on its source RAN, a UE with one PDU session, 1, that an SMF switches,
+// and the UE 5G security capabilities its registration gave it: 128-NEA2, NEA4 and 128-NIA2 for
+// NR, and 128-EEA2 and 128-EIA2 for E-UTRA.
+func pathSwitchableUe(t *testing.T, supi string, ranUeNgapID int64) (*context.AmfRan, *context.RanUe, *context.AmfUe) {
+	t.Helper()
+
+	source, ranUe, amfUe := newReleasingUe(t, supi, context.UeContextN2NormalRelease, ranUeNgapID)
+	amfUe.UESecurityCapability.SetLen(4)
+	amfUe.UESecurityCapability.SetEA2_128_5G(1)
+	amfUe.UESecurityCapability.SetEA4_5G(1)
+	amfUe.UESecurityCapability.SetIA2_128_5G(1)
+	amfUe.UESecurityCapability.SetEEA2_128(1)
+	amfUe.UESecurityCapability.SetEIA2_128(1)
+	amfUe.SetAllowedNssai(models.ACCESSTYPE__3_GPP_ACCESS,
+		[]models.AllowedSnssai{*models.NewAllowedSnssai(*models.NewSnssai(1))})
+	smContext := context.NewSmContext(1)
+	smContext.SetSmContextRef("switched-session")
+	smContext.SetSmfUri(smfSwitchingTheSession(t, nil))
+	smContext.SetSmfID("smf-test")
+	amfUe.StoreSmContext(1, smContext)
+	return source, ranUe, amfUe
+}
+
+// withUeSecurityCapabilities adds to request a UE Security Capabilities IE with the first octet
+// of each bitmap given: NR encryption, NR integrity, E-UTRA encryption and E-UTRA integrity.
+func withUeSecurityCapabilities(request *ngapType.NGAPPDU, nrEA, nrIA, eutraEA, eutraIA byte) *ngapType.NGAPPDU {
+	bitmap := func(first byte) aper.BitString {
+		return aper.BitString{Bytes: []byte{first, 0x00}, BitLength: 16}
+	}
+	ies := &request.InitiatingMessage.Value.PathSwitchRequest.ProtocolIEs
+	ies.List = append(ies.List, ngapType.PathSwitchRequestIEs{
+		Id: ngapType.ProtocolIEID{Value: ngapType.ProtocolIEIDUESecurityCapabilities},
+		Value: ngapType.PathSwitchRequestIEsValue{
+			Present: ngapType.PathSwitchRequestIEsPresentUESecurityCapabilities,
+			UESecurityCapabilities: &ngapType.UESecurityCapabilities{
+				NRencryptionAlgorithms:             ngapType.NRencryptionAlgorithms{Value: bitmap(nrEA)},
+				NRintegrityProtectionAlgorithms:    ngapType.NRintegrityProtectionAlgorithms{Value: bitmap(nrIA)},
+				EUTRAencryptionAlgorithms:          ngapType.EUTRAencryptionAlgorithms{Value: bitmap(eutraEA)},
+				EUTRAintegrityProtectionAlgorithms: ngapType.EUTRAintegrityProtectionAlgorithms{Value: bitmap(eutraIA)},
+			},
+		},
+	})
+	return request
+}
+
+// The first octet of each bitmap pathSwitchableUe's stored capabilities map to (TS 38.413
+// 9.3.1.86): 128-NEA2 is the second bit, NEA4 the fourth; 128-NIA2, 128-EEA2 and 128-EIA2 the
+// second.
+const (
+	storedNrEA    = 0x50
+	storedNrIA    = 0x40
+	storedEutraEA = 0x40
+	storedEutraIA = 0x40
+)
+
+// TS 33.501 6.7.3.1: UE security capabilities in a Path Switch Request that differ from the stored
+// ones do not replace them, and the acknowledgement carries all the stored ones, NR and E-UTRA, back
+// to the target, neither modified nor truncated (TS 38.413 9.3.1.86).
+func TestPathSwitchRequestKeepsTheStoredUeSecurityCapabilities(t *testing.T) {
+	source, ranUe, amfUe := pathSwitchableUe(t, "imsi-208930100009950", 950)
+	sourceRanUeNgapID := ranUe.RanUeNgapId
+	nccBefore := amfUe.NCC
+
+	target, conn := newTargetRan(models.ACCESSTYPE__3_GPP_ACCESS)
+	// The target claims the UE supports no algorithm but the null ones.
+	request := withUeSecurityCapabilities(pathSwitchRequestFor(ranUe, 951, 1), 0, 0, 0, 0)
+
+	HandlePathSwitchRequest(ctxt.Background(), target, request)
+
+	got := decodedReply(t, conn)
+	if got.Present != ngapType.NGAPPDUPresentSuccessfulOutcome {
+		t.Fatalf("the target RAN received PDU type %d, want a Path Switch Request Acknowledge", got.Present)
+	}
+	if amfUe.UESecurityCapability.GetEA2_128_5G() != 1 || amfUe.UESecurityCapability.GetIA2_128_5G() != 1 ||
+		amfUe.UESecurityCapability.GetEEA2_128() != 1 || amfUe.UESecurityCapability.GetEIA2_128() != 1 {
+		t.Error("the stored UE security capabilities were replaced by the ones the target sent")
+	}
+	var acked *ngapType.UESecurityCapabilities
+	for _, ie := range got.SuccessfulOutcome.Value.PathSwitchRequest.ProtocolIEs.List {
+		if ie.Id.Value == ngapType.ProtocolIEIDUESecurityCapabilities {
+			acked = ie.Value.UESecurityCapabilities
+		}
+	}
+	if acked == nil {
+		t.Fatal("the acknowledgement carries no UE Security Capabilities")
+	}
+	for _, b := range []struct {
+		name string
+		got  []byte
+		want byte
+	}{
+		{"NR encryption", acked.NRencryptionAlgorithms.Value.Bytes, storedNrEA},
+		{"NR integrity", acked.NRintegrityProtectionAlgorithms.Value.Bytes, storedNrIA},
+		{"E-UTRA encryption", acked.EUTRAencryptionAlgorithms.Value.Bytes, storedEutraEA},
+		{"E-UTRA integrity", acked.EUTRAintegrityProtectionAlgorithms.Value.Bytes, storedEutraIA},
+	} {
+		if len(b.got) == 0 || b.got[0] != b.want {
+			t.Errorf("acknowledged %s algorithms = %x, want the stored %02x", b.name, b.got, b.want)
+		}
+	}
+	if ranUe.ServingRan() != target || ranUe.RanUeNgapId != 951 {
+		t.Error("the acknowledged path switch did not move the RanUe to the target")
+	}
+	if source.RanUeFindByRanUeNgapIDLocal(sourceRanUeNgapID) != nil {
+		t.Error("the source RAN still lists the UE's NG connection after the path switch")
+	}
+	if amfUe.NCC != (nccBefore+1)%8 {
+		t.Errorf("NCC = %d, want %d: the acknowledgement needs a fresh {NH, NCC}", amfUe.NCC, (nccBefore+1)%8)
+	}
+}
+
+// A RanUe restored from the datastore while its source NG-RAN node had no NG connection to this
+// AMF instance has no source RAN. Its Xn handover to a node connected to this instance succeeds.
+func TestPathSwitchRequestForAUeWithoutASourceRanSucceeds(t *testing.T) {
+	_, ranUe, _ := pathSwitchableUe(t, "imsi-208930100009940", 940)
+	ranUe.SetRan(nil)
+
+	target, conn := newTargetRan(models.ACCESSTYPE__3_GPP_ACCESS)
+	HandlePathSwitchRequest(ctxt.Background(), target, pathSwitchRequestFor(ranUe, 941, 1))
+
+	if got := decodedReply(t, conn); got.Present != ngapType.NGAPPDUPresentSuccessfulOutcome {
+		t.Fatalf("the target RAN received PDU type %d, want a Path Switch Request Acknowledge", got.Present)
+	}
+	if ranUe.ServingRan() != target || target.RanUeFindByRanUeNgapIDLocal(941) != ranUe {
+		t.Error("the acknowledged path switch did not move the RanUe to the target")
+	}
+}
+
+// The AMF compares every bitmap of the UE Security Capabilities a target sends with the stored
+// ones, on the seven algorithms TS 38.413 9.3.1.86 defines.
+func TestUeSecurityCapabilitiesMismatch(t *testing.T) {
+	_, _, amfUe := pathSwitchableUe(t, "imsi-208930100009942", 942)
+	capabilities := func(nrEA, nrIA, eutraEA, eutraIA byte) *ngapType.UESecurityCapabilities {
+		ranUe := amfUe.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS)
+		request := withUeSecurityCapabilities(pathSwitchRequestFor(ranUe, 1, 1), nrEA, nrIA, eutraEA, eutraIA)
+		ies := request.InitiatingMessage.Value.PathSwitchRequest.ProtocolIEs.List
+		return ies[len(ies)-1].Value.UESecurityCapabilities
+	}
+	tests := []struct {
+		name     string
+		received *ngapType.UESecurityCapabilities
+		mismatch bool
+	}{
+		{"the stored ones", capabilities(storedNrEA, storedNrIA, storedEutraEA, storedEutraIA), false},
+		{"a reserved bit set", capabilities(storedNrEA|0x01, storedNrIA, storedEutraEA, storedEutraIA), false},
+		{"no NEA4", capabilities(storedNrEA&^0x10, storedNrIA, storedEutraEA, storedEutraIA), true},
+		{"other E-UTRA encryption", capabilities(storedNrEA, storedNrIA, 0x80, storedEutraIA), true},
+		{"no E-UTRA integrity", capabilities(storedNrEA, storedNrIA, storedEutraEA, 0x00), true},
+		{"a short bitmap", func() *ngapType.UESecurityCapabilities {
+			c := capabilities(storedNrEA, storedNrIA, storedEutraEA, storedEutraIA)
+			c.NRintegrityProtectionAlgorithms.Value = aper.BitString{Bytes: []byte{storedNrIA}, BitLength: 8}
+			return c
+		}(), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ueSecurityCapabilitiesMismatch(amfUe, tt.received)
+			if (got != "") != tt.mismatch {
+				t.Errorf("ueSecurityCapabilitiesMismatch = %q, want a mismatch: %v", got, tt.mismatch)
 			}
 		})
 	}
