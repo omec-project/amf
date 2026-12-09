@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -30,6 +31,30 @@ const readBufSize uint32 = 131072
 
 // set default read timeout to 2 seconds
 var readTimeout syscall.Timeval = syscall.Timeval{Sec: 2, Usec: 0}
+
+// writeTimeout bounds how long a write to an SCTP association waits for room in its send buffer,
+// through SO_SNDTIMEO. Linux SCTP fails such a write with EAGAIN without queueing any of the
+// message, so a write that times out is never sent later. Without it, a peer that keeps the
+// association alive but stops draining its receive buffer makes a write wait for ever, holding
+// whatever its caller holds: a Path Switch Request Acknowledge is sent holding the RanUe that a
+// reset or teardown of the RAN has to take to remove it.
+var writeTimeout syscall.Timeval = syscall.Timeval{Sec: 2, Usec: 0}
+
+// setSocketTimeouts sets the socket behind rawConn's read timeout (SO_RCVTIMEO) to readTimeout and
+// its send timeout (SO_SNDTIMEO) to writeTimeout.
+func setSocketTimeouts(rawConn syscall.RawConn) error {
+	var sockErr error
+	if err := rawConn.Control(func(fd uintptr) {
+		if sockErr = syscall.SetsockoptTimeval(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVTIMEO,
+			&readTimeout); sockErr != nil {
+			return
+		}
+		sockErr = syscall.SetsockoptTimeval(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDTIMEO, &writeTimeout)
+	}); err != nil {
+		return err
+	}
+	return sockErr
+}
 
 var (
 	sctpListener *sctp.SCTPListener
@@ -208,8 +233,9 @@ func listenAndServe(addr *sctp.SCTPAddr, handler NGAPHandler) {
 			logger.NgapLog.Debugf("Set read buffer to %d bytes", readBufSize)
 		}
 
-		// Set read timeout using SO_RCVTIMEO socket option
-		// This is the proper way to set timeouts on SCTP sockets
+		// Set the read and send timeouts using the SO_RCVTIMEO and SO_SNDTIMEO socket options.
+		// This is the proper way to set timeouts on SCTP sockets: the SCTP library does not
+		// support deadlines.
 		rawConn, err := newConn.SyscallConn()
 		if err != nil {
 			logger.NgapLog.Errorf("get syscall conn error: %+v, accept failed", err)
@@ -219,19 +245,14 @@ func listenAndServe(addr *sctp.SCTPAddr, handler NGAPHandler) {
 			continue
 		}
 
-		var setTimeoutErr error
-		err = rawConn.Control(func(fd uintptr) {
-			setTimeoutErr = syscall.SetsockoptTimeval(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &readTimeout)
-		})
-		if err != nil || setTimeoutErr != nil {
-			logger.NgapLog.Errorf("set read timeout error: control=%+v, setsockopt=%+v, accept failed", err, setTimeoutErr)
+		if err = setSocketTimeouts(rawConn); err != nil {
+			logger.NgapLog.Errorf("set socket timeouts error: %+v, accept failed", err)
 			if err = newConn.Close(); err != nil {
 				logger.NgapLog.Errorf("close error: %+v", err)
 			}
 			continue
-		} else {
-			logger.NgapLog.Debugf("set read timeout: %+v", readTimeout)
 		}
+		logger.NgapLog.Debugf("set read timeout: %+v, send timeout: %+v", readTimeout, writeTimeout)
 
 		logger.NgapLog.Infof("[AMF] SCTP Accept from: %+v", newConn.RemoteAddr())
 		connections.Store(newConn, true)

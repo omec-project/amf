@@ -10,6 +10,7 @@ package ngap
 import (
 	ctxt "context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -954,11 +955,9 @@ func HandleNGReset(ran *context.AmfRan, message *ngapType.NGAPPDU) {
 			ranUe = nil
 			if ueAssociatedLogicalNGConnectionItem.AMFUENGAPID != nil {
 				ran.Log.Debugf("AmfUeNgapID[%d]", ueAssociatedLogicalNGConnectionItem.AMFUENGAPID.Value)
+				// The AMF-UE-NGAP-ID is unique across the AMF, so this may find a UE on another
+				// RAN, after a handover say; RemoveFromRan below leaves such a UE alone.
 				ranUe = findRanUeByAmfNgapID(ran, ueAssociatedLogicalNGConnectionItem.AMFUENGAPID)
-				// Reject UEs that have moved to a different RAN (e.g. after handover).
-				if ranUe != nil && ranUe.Ran != ran {
-					ranUe = nil
-				}
 			} else if ueAssociatedLogicalNGConnectionItem.RANUENGAPID != nil {
 				ran.Log.Debugf("RanUeNgapID[%d]", ueAssociatedLogicalNGConnectionItem.RANUENGAPID.Value)
 				ranUe = ran.RanUeFindByRanUeNgapID(ueAssociatedLogicalNGConnectionItem.RANUENGAPID.Value)
@@ -975,9 +974,12 @@ func HandleNGReset(ran *context.AmfRan, message *ngapType.NGAPPDU) {
 				continue
 			}
 
-			err := ranUe.Remove()
-			if err != nil {
-				ran.Log.Errorln(err.Error())
+			// Only while this RAN still serves the UE: an NG Reset concerns the UE associations of
+			// its own NG interface (TS 38.413 8.7.4.2.2), and a UE a path switch has moved to another
+			// RAN, before or while this reset is handled, keeps its connection there. The item is
+			// still acknowledged, as an unknown association would be.
+			if !ranUe.RemoveFromRan(ran) {
+				ran.Log.Warnf("AmfUeNgapID[%d] is not served by this RAN; not resetting it", ranUe.AmfUeNgapId)
 			}
 		}
 		ngap_message.SendNGResetAcknowledge(ran, partOfNGInterface, nil)
@@ -1111,6 +1113,16 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 		return
 	}
 
+	// This release is completed here, unless a reset or teardown of the RAN has removed the RanUe
+	// already, and with it taken on what the release was left to do (releaseUnacknowledgedPathSwitch).
+	// The UE is taken in the same step: a reset that removes the RanUe after it detaches the RanUe
+	// from its UE, and no longer does the release's work, which this handler then does for the UE.
+	amfUe, claimed := ranUe.ClaimRemovalWork()
+	if !claimed {
+		ran.Log.Infof("release UE Context: RanUe[AmfUeNgapId: %d] was removed by a reset of its RAN, which "+
+			"completes its release", ranUe.AmfUeNgapId)
+		return
+	}
 	if userLocationInformation != nil {
 		ranUe.UpdateLocation(userLocationInformation)
 	}
@@ -1119,7 +1131,6 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 	}
 
 	ranUe.SetRan(ran)
-	amfUe := ranUe.AmfUe
 	if amfUe == nil {
 		ran.Log.Infof("release UE Context: RanUe[AmfUeNgapId: %d]", ranUe.AmfUeNgapId)
 		context.DetachSourceUeTargetUe(ranUe)
@@ -1129,7 +1140,7 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 		}
 		return
 	}
-	if currentRanUe := amfUe.GetRanUe(ran.AnType); currentRanUe != nil && currentRanUe != ranUe {
+	if currentRanUe := amfUe.GetRanUe(ran.AccessType()); currentRanUe != nil && currentRanUe != ranUe {
 		ran.Log.Infof("release UE Context for stale RanUe[AmfUeNgapId: %d]; keeping current RanUe[AmfUeNgapId: %d]",
 			ranUe.AmfUeNgapId, currentRanUe.AmfUeNgapId)
 		context.DetachSourceUeTargetUe(ranUe)
@@ -1215,18 +1226,18 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 
 	// for each pduSessionID invoke Nsmf_PDUSession_UpdateSMContext Request
 	var cause context.CauseAll
-	if tmp, exist := amfUe.GetReleaseCause(ran.AnType); exist {
+	if tmp, exist := amfUe.GetReleaseCause(ran.AccessType()); exist {
 		if tmp != nil {
 			cause = *tmp
 		}
 	}
-	if amfUe.GetOnGoing(ran.AnType).Procedure == context.OnGoingProcedureN2Handover {
+	if amfUe.GetOnGoing(ran.AccessType()).Procedure == context.OnGoingProcedureN2Handover {
 		ranUe.Log.Infof("Setting target UE on going procedure to nothing after N2 Handover")
-		amfUe.SetOnGoing(ran.AnType, &context.OnGoingProcedureWithPrio{
+		amfUe.SetOnGoing(ran.AccessType(), &context.OnGoingProcedureWithPrio{
 			Procedure: context.OnGoingProcedureNothing,
 		})
 	} else {
-		if amfUe.State[ran.AnType].Is(context.Registered) {
+		if amfUe.State[ran.AccessType()].Is(context.Registered) {
 			ranUe.Log.Infoln("Rel Ue Context in GMM-Registered")
 			if pDUSessionResourceList != nil {
 				for _, pduSessionReourceItem := range pDUSessionResourceList.List {
@@ -1245,31 +1256,22 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 				}
 			} else {
 				ranUe.Log.Infoln("Pdu Session IDs not received from gNB, Releasing the UE Context with SMF using local context")
-				amfUe.SmContextList.Range(func(key, value any) bool {
-					smContext := value.(*context.SmContext)
-					response, _, _, err := consumer.SendUpdateSmContextDeactivateUpCnxState(ctx, amfUe, smContext, cause)
-					if err != nil {
-						ran.Log.Errorf("Send Update SmContextDeactivate UpCnxState Error[%s]", err.Error())
-					} else if response == nil {
-						ran.Log.Errorln("Send Update SmContextDeactivate UpCnxState Error")
-					}
-					return true
-				})
+				deactivateUpOfPduSessionsOn(ctx, ran, amfUe, ran.AccessType(), cause)
 			}
 		}
 	}
 
 	// Remove UE N2 Connection
-	amfUe.SetReleaseCause(ran.AnType, nil)
+	amfUe.SetReleaseCause(ran.AccessType(), nil)
 	switch ranUe.ReleaseAction {
 	case context.UeContextN2NormalRelease:
 		ran.Log.Infof("Release UE[%s] Context : N2 Connection Release", amfUe.GetSupi())
-		// amfUe.DetachRanUe(ran.AnType)
+		// amfUe.DetachRanUe(ran.AccessType())
 		err := ranUe.Remove()
 		if err != nil {
 			ran.Log.Errorln(err.Error())
 		}
-		amfUe.PublishUeCtxtInfo(ran.AnType)
+		amfUe.PublishUeCtxtInfo(ran.AccessType())
 		context.StoreContextInDB(amfUe)
 	case context.UeContextReleaseUeContext:
 		ran.Log.Infof("Release UE[%s] Context : Release Ue Context", amfUe.GetSupi())
@@ -1282,10 +1284,10 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 		if !amfUe.SecurityContextAvailable {
 			ran.Log.Infof("Valid Security is not exist for the UE[%s], so deleting AmfUe Context", amfUe.GetSupi())
 			// Remove() tears down every access, so force Del regardless of the other access's state.
-			amfUe.PublishUeCtxtInfoOnRemoval(ran.AnType)
+			amfUe.PublishUeCtxtInfoOnRemoval(ran.AccessType())
 			context.RemoveUeAndDeleteItsContext(amfUe)
 		} else {
-			amfUe.PublishUeCtxtInfo(ran.AnType)
+			amfUe.PublishUeCtxtInfo(ran.AccessType())
 			context.StoreContextInDB(amfUe)
 		}
 	case context.UeContextReleaseDueToUeInitiatedDeregistration:
@@ -1303,14 +1305,14 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 		// down the other access's RanUe before its own release completes, or that Release
 		// Complete finds no context and the RAN node is sent an Error Indication.
 		otherAnType := models.ACCESSTYPE_NON_3_GPP_ACCESS
-		if ran.AnType == models.ACCESSTYPE_NON_3_GPP_ACCESS {
+		if ran.AccessType() == models.ACCESSTYPE_NON_3_GPP_ACCESS {
 			otherAnType = models.ACCESSTYPE__3_GPP_ACCESS
 		}
 		other := amfUe.State[otherAnType]
 		otherRegistered := other != nil &&
 			!other.Is(context.Deregistered) && !other.Is(context.DeregistrationInitiated)
 		if otherRegistered || amfUe.GetRanUe(otherAnType) != nil {
-			amfUe.PublishUeCtxtInfo(ran.AnType)
+			amfUe.PublishUeCtxtInfo(ran.AccessType())
 			storeContextInDB(amfUe)
 		} else {
 			// No access remains, so the stored context is not a head start for a later
@@ -1321,7 +1323,7 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 			//
 			// Remove() tears down every access, so force Del regardless of the other
 			// access's state -- the same reason the two sibling cases publish on removal.
-			amfUe.PublishUeCtxtInfoOnRemoval(ran.AnType)
+			amfUe.PublishUeCtxtInfoOnRemoval(ran.AccessType())
 			removeUeAndDeleteItsContext(amfUe)
 		}
 	case context.UeContextReleaseDueToNwInitiatedDeregistraion:
@@ -1331,7 +1333,7 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 			ran.Log.Errorln(err.Error())
 		}
 		// Remove() tears down every access, so force Del regardless of the other access's state.
-		amfUe.PublishUeCtxtInfoOnRemoval(ran.AnType)
+		amfUe.PublishUeCtxtInfoOnRemoval(ran.AccessType())
 		context.RemoveUeAndDeleteItsContext(amfUe)
 	case context.UeContextReleaseHandover:
 		ran.Log.Infof("Release UE[%s] Context : Release for Handover", amfUe.GetSupi())
@@ -1353,7 +1355,7 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 			ran.Log.Errorln(err.Error())
 		}
 		amfUe.AttachRanUe(targetRanUe)
-		amfUe.PublishUeCtxtInfo(ran.AnType)
+		amfUe.PublishUeCtxtInfo(ran.AccessType())
 		// Todo: remove indirect tunnel
 	default:
 		ran.Log.Errorf("Invalid Release Action[%d]", ranUe.ReleaseAction)
@@ -1803,12 +1805,14 @@ func HandleInitialUEMessage(ctx ctxt.Context, ran *context.AmfRan, message *ngap
 					}
 				}
 
-				if amfUe.CmConnect(ran.AnType) {
+				// The UE's current connection over this access, if any, is left for AttachRanUe
+				// to replace: it counts the replacement, under the lock a path switch of that
+				// connection checks the count under, and detaches it once its grace period ends.
+				if amfUe.CmConnect(ran.AccessType()) {
 					ranUe.Log.Debug("Implicit Deregistration")
-					if currentRanUe := amfUe.GetRanUe(ran.AnType); currentRanUe != nil {
+					if currentRanUe := amfUe.GetRanUe(ran.AccessType()); currentRanUe != nil {
 						ranUe.Log.Debugf("RanUeNgapID[%d]", currentRanUe.RanUeNgapId)
 					}
-					amfUe.DetachRanUe(ran.AnType)
 				}
 				// TODO: stop Implicit Deregistration timer
 				ranUe.Log.Debugf("AmfUe Attach RanUe [RanUeNgapID: %d]", ranUe.RanUeNgapId)
@@ -1962,7 +1966,7 @@ func HandlePDUSessionResourceSetupResponse(ctx ctxt.Context, ran *context.AmfRan
 						if err != nil {
 							ranUe.Log.Errorf("readAll BinaryDataN2SmInformation failed: %v", err)
 						}
-						BuildAndSendN1N2Msg(ranUe, ran.AnType, n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
+						BuildAndSendN1N2Msg(ranUe, ran.AccessType(), n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
 					}
 				}
 			}
@@ -1994,7 +1998,7 @@ func HandlePDUSessionResourceSetupResponse(ctx ctxt.Context, ran *context.AmfRan
 		}
 
 		// store context in DB. PDU Establishment is complete.
-		amfUe.PublishUeCtxtInfo(ran.AnType)
+		amfUe.PublishUeCtxtInfo(ran.AccessType())
 		context.StoreContextInDB(amfUe)
 	}
 
@@ -2281,7 +2285,7 @@ func HandlePDUSessionResourceNotify(ctx ctxt.Context, ran *context.AmfRan, messa
 					var nasPdu []byte
 					if n1Msg != nil {
 						pduSessionId := uint8(pduSessionID)
-						nasPdu, err = gmm_message.BuildDLNASTransport(amfUe, ran.AnType, nasMessage.PayloadContainerTypeN1SMInfo, n1Msg, pduSessionId, nil, nil, 0)
+						nasPdu, err = gmm_message.BuildDLNASTransport(amfUe, ran.AccessType(), nasMessage.PayloadContainerTypeN1SMInfo, n1Msg, pduSessionId, nil, nil, 0)
 						if err != nil {
 							ranUe.Log.Warnf("GMM Message build DL NAS Transport filaed: %v", err)
 						}
@@ -2301,7 +2305,7 @@ func HandlePDUSessionResourceNotify(ctx ctxt.Context, ran *context.AmfRan, messa
 				pduSessionID, errJSON.Error.GetCause())
 			if binaryDataN1SmMessage != nil {
 				gmm_message.SendDLNASTransport(
-					ranUe, ran.AnType, nasMessage.PayloadContainerTypeN1SMInfo, binaryDataN1SmMessage, pduSessionID, 0, nil, 0)
+					ranUe, ran.AccessType(), nasMessage.PayloadContainerTypeN1SMInfo, binaryDataN1SmMessage, pduSessionID, 0, nil, 0)
 			}
 			// TODO: handle n2 info transfer
 		} else if err != nil {
@@ -2338,7 +2342,7 @@ func HandlePDUSessionResourceNotify(ctx ctxt.Context, ran *context.AmfRan, messa
 				if err2 != nil {
 					ranUe.Log.Errorf("readAll BinaryDataN2SmInformation failed: %v", err2)
 				}
-				BuildAndSendN1N2Msg(ranUe, ran.AnType, n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
+				BuildAndSendN1N2Msg(ranUe, ran.AccessType(), n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
 			} else if errResponse != nil {
 				errJSON := errResponse.JsonData
 				binaryDataN1SmMessage, err1 := util.ReadAndCleanupBinaryTempFile(errResponse.GetBinaryDataN1SmMessage())
@@ -2348,7 +2352,7 @@ func HandlePDUSessionResourceNotify(ctx ctxt.Context, ran *context.AmfRan, messa
 				ranUe.Log.Warnf("PDU Session Release is rejected by SMF[pduSessionId:%d], Error[%s]",
 					pduSessionID, errJSON.Error.Cause)
 				if binaryDataN1SmMessage != nil {
-					gmm_message.SendDLNASTransport(ranUe, ran.AnType, nasMessage.PayloadContainerTypeN1SMInfo, binaryDataN1SmMessage, pduSessionID, 0, nil, 0)
+					gmm_message.SendDLNASTransport(ranUe, ran.AccessType(), nasMessage.PayloadContainerTypeN1SMInfo, binaryDataN1SmMessage, pduSessionID, 0, nil, 0)
 				}
 			} else if err != nil {
 				return
@@ -2624,7 +2628,7 @@ func HandleInitialContextSetupResponse(ctx ctxt.Context, ran *context.AmfRan, me
 					if err != nil {
 						ranUe.Log.Errorf("readAll BinaryDataN2SmInformation failed: %v", err)
 					}
-					BuildAndSendN1N2Msg(ranUe, ran.AnType, n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
+					BuildAndSendN1N2Msg(ranUe, ran.AccessType(), n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
 				}
 			}
 		}
@@ -2656,7 +2660,7 @@ func HandleInitialContextSetupResponse(ctx ctxt.Context, ran *context.AmfRan, me
 		}
 	}
 
-	if ranUe.Ran.AnType == models.ACCESSTYPE_NON_3_GPP_ACCESS {
+	if ranUe.Ran.AccessType() == models.ACCESSTYPE_NON_3_GPP_ACCESS {
 		ngap_message.SendDownlinkNasTransport(ranUe, amfUe.RegistrationAcceptForNon3GPPAccess, nil)
 	}
 
@@ -2664,7 +2668,7 @@ func HandleInitialContextSetupResponse(ctx ctxt.Context, ran *context.AmfRan, me
 		printCriticalityDiagnostics(ran, criticalityDiagnostics)
 	}
 	ranUe.RecvdInitialContextSetupResponse = true
-	amfUe.PublishUeCtxtInfo(ran.AnType)
+	amfUe.PublishUeCtxtInfo(ran.AccessType())
 	context.StoreContextInDB(amfUe)
 }
 
@@ -2752,8 +2756,8 @@ func HandleInitialContextSetupFailure(ctx ctxt.Context, ran *context.AmfRan, mes
 	if amfUe.T3550 != nil {
 		amfUe.T3550.Stop()
 		amfUe.T3550 = nil
-		amfUe.State[ran.AnType].Set(context.Deregistered)
-		amfUe.ClearRegistrationRequestData(ran.AnType)
+		amfUe.State[ran.AccessType()].Set(context.Deregistered)
+		amfUe.ClearRegistrationRequestData(ran.AccessType())
 	}
 	if pDUSessionResourceFailedToSetupList != nil {
 		ranUe.Log.Debugln("Send PDUSessionResourceSetupUnsuccessfulTransfer to SMF")
@@ -2874,7 +2878,7 @@ func HandleUEContextReleaseRequest(ctx ctxt.Context, ran *context.AmfRan, messag
 		causeAll := context.CauseAll{
 			NgapCause: models.NewNgApCause(int32(causeGroup), int32(causeValue)),
 		}
-		if amfUe.State[ran.AnType].Is(context.Registered) {
+		if amfUe.State[ran.AccessType()].Is(context.Registered) {
 			ranUe.Log.Infoln("Ue Context in GMM-Registered")
 			if pDUSessionResourceList != nil {
 				for _, pduSessionReourceItem := range pDUSessionResourceList.List {
@@ -3383,6 +3387,10 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 		return
 	}
 
+	// Counted before the check that the RanUe is the UE's connection: the switch and the
+	// acknowledgement below act only while no AttachRanUe -- an Initial UE Message from the UE,
+	// which is handled on a goroutine of its own -- has replaced it since.
+	replacements := ranUe.Replacements()
 	if reason := pathSwitchNotApplicable(ran, ranUe, amfUe); reason != "" {
 		ran.Log.Warnf("rejecting Path Switch Request for AmfUeNgapID[%d] SUPI[%s]: %s",
 			sourceAMFUENGAPID.Value, amfUe.GetSupi(), reason)
@@ -3396,16 +3404,37 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 		return
 	}
 
-	if uESecurityCapabilities != nil {
-		// TS 33.501 6.7.3.1: the AMF verifies the UE 5G security capabilities received from the
-		// target node against the ones it stores, and never replaces its own with them. On a
-		// mismatch it logs the event and sends its stored capabilities, NR and E-UTRA, in the
-		// acknowledgement, which BuildPathSwitchRequestAcknowledge always includes.
-		if mismatch := ueSecurityCapabilitiesMismatch(amfUe, uESecurityCapabilities); mismatch != "" {
-			ran.Log.Warnf("UE security capabilities in Path Switch Request for SUPI[%s] differ from the "+
-				"stored ones (%s); the stored capabilities are sent to the target (TS 33.501 6.7.3.1)",
-				amfUe.GetSupi(), mismatch)
-		}
+	// TS 33.501 6.7.3.1: the AMF verifies the UE 5G security capabilities received from the target
+	// node against the ones it stores, and never replaces its own with them. On a mismatch it logs
+	// the event and sends its stored capabilities, NR and E-UTRA, in the acknowledgement; when they
+	// match, the acknowledgement leaves them out, so that the target does not select its algorithms
+	// again (TS 38.413 8.4.4.2). The IE is mandatory in the request but has criticality ignore, so
+	// a request without it is processed, and the target, whose capabilities cannot be checked, is
+	// sent the stored ones.
+	var correctedUESecurityCapabilities *ngapType.UESecurityCapabilities
+	if uESecurityCapabilities == nil {
+		ran.Log.Warnf("no UE security capabilities in Path Switch Request for SUPI[%s]; the stored "+
+			"capabilities are sent to the target", amfUe.GetSupi())
+		stored := amfUe.NgapUESecurityCapabilities()
+		correctedUESecurityCapabilities = &stored
+	} else if mismatch := ueSecurityCapabilitiesMismatch(amfUe, uESecurityCapabilities); mismatch != "" {
+		ran.Log.Warnf("UE security capabilities in Path Switch Request for SUPI[%s] differ from the "+
+			"stored ones (%s); the stored capabilities are sent to the target (TS 33.501 6.7.3.1)",
+			amfUe.GetSupi(), mismatch)
+		stored := amfUe.NgapUESecurityCapabilities()
+		correctedUESecurityCapabilities = &stored
+	}
+
+	// TS 33.501 6.9.2.3.2: a fresh {NH, NCC} pair for the target. It is derived before any SMF is
+	// asked to switch a PDU session, so that a request whose pair cannot be derived is rejected
+	// with the UE and its user plane both left on the source, and becomes the UE's only when the
+	// acknowledgement carrying it is sent, so that a request that is not acknowledged does not
+	// advance the key chain.
+	nh, ncc, err := amfUe.NextNH()
+	if err != nil {
+		ranUe.Log.Errorf("deriving the next {NH, NCC} pair: %v", err)
+		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
+		return
 	}
 
 	// The UE has already moved over the radio to the target cell, and the SMFs are told where it
@@ -3497,27 +3526,218 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 	// TS 23.502 4.9.1.2.2 step 7: send ack to Target NG-RAN. If none of the requested PDU Sessions have been switched
 	// successfully, the AMF shall send an N2 Path Switch Request Failure message to the Target NG-RAN
 	if len(pduSessionResourceSwitchedList.List) > 0 {
+		// A target whose access type is not known (pathSwitchNotApplicable) is, from here on, the
+		// NG-RAN node serving the UE over 3GPP access: an Xn handover moves a UE between NG-RAN
+		// nodes over 3GPP access (TS 23.502 4.9.1.2). That is recorded before the switch publishes
+		// the RanUe on it, since the procedures that follow -- a UE Context Release, for one --
+		// find the UE's state by the access type of the RAN that serves it.
+		ran.LearnAnType(models.ACCESSTYPE__3_GPP_ACCESS)
 		// TODO: set newSecurityContextIndicator to true if there is a new security context
-		err := ranUe.SwitchToRan(ran, rANUENGAPID.Value)
-		if err != nil {
-			// The RanUe was removed while the path switch was under way, or its
-			// AMF-UE-NGAP-ID names another RanUe.
+		if err := ranUe.SwitchToRanUnlessReplaced(ran, rANUENGAPID.Value, replacements); err != nil {
+			// The RanUe was removed or replaced while the path switch was under way, or its
+			// AMF-UE-NGAP-ID names another RanUe. The SMFs have switched the sessions above to
+			// the target all the same.
 			ranUe.Log.Errorln(err.Error())
 			ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
+			if errors.Is(err, context.ErrRanUeReplaced) {
+				// The connection that replaced it owns the sessions now.
+				return
+			}
+			releaseUnswitchedConnection(ctx, ran, ranUe, amfUe)
 			return
 		}
-		// TS 33.501 6.9.2.3.3: a fresh {NH, NCC} pair for the target, computed only once the
-		// switch is under way so a rejected request does not advance the key chain.
-		amfUe.UpdateNH()
+		// Once listed on the target, the RanUe can be removed by an NG Reset or teardown of the
+		// target, or by a release. The acknowledgement is sent, and the {NH, NCC} pair it carries
+		// made the UE's once it is, while the target still serves the RanUe, with such a removal
+		// held off until both are done. A RanUe removed before is not acknowledged: the target,
+		// whose association is gone, would not know the UE the acknowledgement names (TS 38.413
+		// 8.7.4.2.2). Neither is one whose acknowledgement cannot be built or sent; its connection
+		// with the target is released instead (releaseUnacknowledgedPathSwitch). In either case the
+		// UE's key chain is not advanced, since the target was not given the pair.
+		if !ngap_message.SendPathSwitchRequestAcknowledge(ranUe, ran, replacements, pduSessionResourceSwitchedList,
+			pduSessionResourceReleasedListPSAck, correctedUESecurityCapabilities, nh, ncc, false, nil, nil, nil,
+			func() { amfUe.SetNH(nh, ncc) }) {
+			ranUe.Log.Warnf("Path Switch Request Acknowledge for AmfUeNgapID[%d] not sent: the UE was "+
+				"released from the target RAN during the path switch, or the acknowledgement could not "+
+				"be built or sent", ranUe.AmfUeNgapId)
+			if ranUe.Replacements() != replacements {
+				abandonReplacedPathSwitch(ran, ranUe, sourceAMFUENGAPID.Value, rANUENGAPID.Value)
+				return
+			}
+			releaseUnacknowledgedPathSwitch(ctx, ran, ranUe, amfUe, replacements)
+			return
+		}
+		// Stored once the pair is the UE's and the target has it. The store takes the UE's Mutex, so
+		// it runs after the hold above, not under it.
 		context.StoreContextInDB(amfUe)
-		ngap_message.SendPathSwitchRequestAcknowledge(ranUe, pduSessionResourceSwitchedList,
-			pduSessionResourceReleasedListPSAck, false, nil, nil, nil)
 	} else if len(pduSessionResourceReleasedListPSFail.List) > 0 {
 		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value,
 			&pduSessionResourceReleasedListPSFail, nil)
 	} else {
 		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value, nil, nil)
 	}
+}
+
+// deactivateUpOfPduSessionsOn asks the SMF of each of amfUe's PDU sessions over anType to
+// deactivate its user plane connection (Nsmf_PDUSession_UpdateSMContext), with cause, as an AN
+// release does for the PDU sessions the released (R)AN serves (TS 23.502 4.2.6, step 5). A UE
+// registered over both accesses keeps the user plane of its sessions over the other one, whose
+// connection this release leaves in place.
+func deactivateUpOfPduSessionsOn(ctx ctxt.Context, ran *context.AmfRan, amfUe *context.AmfUe,
+	anType models.AccessType, cause context.CauseAll,
+) {
+	amfUe.SmContextList.Range(func(key, value any) bool {
+		smContext := value.(*context.SmContext)
+		if smContext.AccessType() != anType {
+			return true
+		}
+		response, _, _, err := consumer.SendUpdateSmContextDeactivateUpCnxState(ctx, amfUe, smContext, cause)
+		if err != nil {
+			ran.Log.Errorf("Send Update SmContextDeactivate UpCnxState Error[%s]", err.Error())
+		} else if response == nil {
+			ran.Log.Errorln("Send Update SmContextDeactivate UpCnxState Error")
+		}
+		return true
+	})
+}
+
+// releaseUnacknowledgedPathSwitch releases the UE-associated logical NG-connection a path switch
+// moved to target and could not acknowledge, while target still serves it. By then the SMFs have
+// switched the UE's user plane to target and the RanUe is listed there, but target, which was not
+// sent the acknowledgement, holds the path switch as pending: left as it is, the connection is
+// one neither side completed, and one a repeated request cannot complete either, since it comes
+// from the node now serving the UE. The AMF orders its release instead (TS 38.413 8.3.3): target
+// releases the UE's resources and answers with UE Context Release Complete, whose handling
+// deactivates the UE's user plane at the SMFs, and the UE connects afresh.
+//
+// The command is sent only while target still serves the RanUe, under the hold a reset or
+// teardown of target takes to remove it: a RanUe removed first is already released, and its UE
+// NGAP IDs, which the command would name, may have been given to another UE. Behind the SCTP load
+// balancer it waits for room in the queue only for PathSwitchQueueTimeout, as the
+// acknowledgement did: this runs on the UE's handler, which takes the UE's next message only once
+// it returns.
+//
+// A command that is sent leaves the deactivation of the sessions' user plane to UE Context Release
+// Complete, or, if a reset or teardown of target removes the RanUe instead, to that removal
+// (RanUe.SetOnRemoval).
+//
+// A command that cannot be sent either -- the target's association or load balancer stream has
+// accepted neither message within its timeout, which does not mean either will be torn down --
+// leaves the AMF no NG signalling it can rely on to release the connection. It then releases it
+// locally, as an AN release whose NG-AP signalling connection is lost is released (TS 23.502
+// 4.2.6): it removes the RanUe from target, unless a reset or teardown of target did first, and
+// then, either way, releases the sessions the path switch switched (releaseSwitchedSessionsLocally).
+// amfUe is the UE the path switch was for, taken before the switch: a removal of the RanUe drops
+// its own reference to it.
+func releaseUnacknowledgedPathSwitch(ctx ctxt.Context, target *context.AmfRan, ranUe *context.RanUe,
+	amfUe *context.AmfUe, replacements uint64,
+) {
+	if ngap_message.SendUEContextReleaseCommandWhileServedBy(ranUe, target, replacements, context.UeContextN2NormalRelease,
+		ngapType.CausePresentRadioNetwork, ngapType.CauseRadioNetworkPresentHoFailureInTarget5GCNgranNodeOrTargetSystem,
+		ngap_message.PathSwitchQueueTimeout) {
+		// UE Context Release Complete deactivates the sessions' user plane. A reset or teardown of
+		// target that removes the RanUe first -- after the command, or even before this -- tells no
+		// SMF, and no Release Complete can find the RanUe then: the removal does it instead, on the
+		// UE's event channel.
+		if !ranUe.SetOnRemoval(func() {
+			amfUe.RunSerialized(func() { releaseSwitchedSessionsLocally(ctxt.Background(), target, ranUe, amfUe) })
+		}) {
+			releaseSwitchedSessionsLocally(ctx, target, ranUe, amfUe)
+		}
+		return
+	}
+	if ranUe.RemoveFromRan(target) {
+		ranUe.Log.Warnf("UE Context Release Command for AmfUeNgapID[%d] could not be sent; released its "+
+			"connection with the target RAN locally (TS 23.502 4.2.6)", ranUe.AmfUeNgapId)
+	} else {
+		ranUe.Log.Infof("AmfUeNgapID[%d] was released from the target RAN during the path switch",
+			ranUe.AmfUeNgapId)
+	}
+	releaseSwitchedSessionsLocally(ctx, target, ranUe, amfUe)
+}
+
+// abandonReplacedPathSwitch ends a path switch whose RanUe an AttachRanUe replaced as the UE's
+// connection while it was under way -- the UE sent an Initial UE Message, over target or another
+// NG-RAN node -- once the switch has listed the RanUe on target, and the acknowledgement has been
+// refused for it. target is answered with a Path Switch Request Failure, and the stale RanUe is
+// taken off it, so that target cannot reach the UE through it. The UE's {NH, NCC} pair and its PDU
+// sessions are left to the connection that replaced the RanUe: that connection's procedure owns
+// them, and may have activated their user plane already.
+func abandonReplacedPathSwitch(target *context.AmfRan, ranUe *context.RanUe, amfUeNgapID, ranUeNgapID int64) {
+	ranUe.Log.Warnf("AmfUeNgapID[%d] was replaced as its UE's connection during the path switch; the "+
+		"path switch is abandoned", ranUe.AmfUeNgapId)
+	ngap_message.SendPathSwitchRequestFailure(target, amfUeNgapID, ranUeNgapID, nil, nil)
+	ranUe.RemoveFromRan(target)
+}
+
+// releaseUnswitchedConnection ends a path switch whose RanUe could not be switched to target
+// although no connection replaced it: it was removed meanwhile, or its AMF-UE-NGAP-ID names
+// another RanUe. The SMFs have switched the sessions to target all the same, and the RanUe cannot
+// be restored to them. One that is still the UE's connection is removed locally -- which never
+// releases an AMF-UE-NGAP-ID another RanUe holds -- as an AN release whose NG-AP signalling
+// connection is lost is released (TS 23.502 4.2.6): target, answered with a failure, releases the
+// UE, which then connects afresh. Its sessions are then released (releaseSwitchedSessionsLocally).
+func releaseUnswitchedConnection(ctx ctxt.Context, target *context.AmfRan, ranUe *context.RanUe,
+	amfUe *context.AmfUe,
+) {
+	if amfUe != nil && amfUe.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS) == ranUe {
+		if err := ranUe.Remove(); err != nil {
+			ranUe.Log.Errorln(err.Error())
+		}
+	}
+	releaseSwitchedSessionsLocally(ctx, target, ranUe, amfUe)
+}
+
+// releaseSwitchedSessionsLocally completes, at the AMF and the SMFs, the local release of the
+// connection of a path switch that ended without an acknowledgement, after the SMFs switched the
+// UE's sessions to target: whatever removed the RanUe -- the path switch itself, or a reset or
+// teardown of a RAN, which tell no SMF -- the sessions' user plane still points at target. It
+// deactivates the user plane of the UE's PDU sessions over 3GPP access, as UE Context Release
+// Complete does for an N2 release (TS 23.502 4.2.6, step 5), and stores the UE's context, which is
+// then CM-IDLE at the AMF; the UE connects afresh, and a later message from target for the released
+// connection finds no UE.
+//
+// None of it is done for a UE that has been removed as a whole (AmfUe.IsRemoved) -- released, or
+// its context moved to another AMF instance, which then owns its sessions and its stored context.
+// Its NAS messages run on its event channel, as this does (nas.HandleNAS), so a connection that
+// replaces ranUe while this runs cannot activate a session's user plane before this deactivates it.
+//
+// It does so only once ranUe has been removed, and its removal has finished, and while the UE has
+// no 3GPP connection then: a connection that replaced it since owns the sessions now, and may have
+// activated their user plane again, and a RanUe that was not removed -- its AMF-UE-NGAP-ID names
+// another RanUe -- is still the UE's.
+func releaseSwitchedSessionsLocally(ctx ctxt.Context, target *context.AmfRan, ranUe *context.RanUe,
+	amfUe *context.AmfUe,
+) {
+	if amfUe == nil || amfUe.IsRemoved() {
+		return
+	}
+	if !ranUe.IsRemoved() {
+		ranUe.Log.Warnf("SUPI[%s] is still served by AmfUeNgapID[%d]; its PDU sessions are left as they are",
+			amfUe.GetSupi(), ranUe.AmfUeNgapId)
+		return
+	}
+	// A removal -- a reset of a RAN, on a goroutine of its own -- marks the RanUe removed before
+	// it detaches it from the UE: until it has, the UE's context would be stored with it.
+	ranUe.AwaitRemoval()
+	if current := amfUe.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS); current != nil {
+		ranUe.Log.Infof("SUPI[%s] has another connection over 3GPP access; its PDU sessions are left to it",
+			amfUe.GetSupi())
+		return
+	}
+	if amfUe.State[models.ACCESSTYPE__3_GPP_ACCESS].Is(context.Registered) {
+		deactivateUpOfPduSessionsOn(ctx, target, amfUe, models.ACCESSTYPE__3_GPP_ACCESS, context.CauseAll{
+			NgapCause: models.NewNgApCause(int32(ngapType.CausePresentRadioNetwork),
+				int32(ngapType.CauseRadioNetworkPresentHoFailureInTarget5GCNgranNodeOrTargetSystem)),
+		})
+	}
+	// Checked again: the SMF requests take time, and a removal of the UE meanwhile -- its context
+	// moved to another AMF instance -- leaves the stored context to that instance.
+	if amfUe.IsRemoved() {
+		return
+	}
+	amfUe.PublishUeCtxtInfo(models.ACCESSTYPE__3_GPP_ACCESS)
+	context.StoreContextInDB(amfUe)
 }
 
 // pathSwitchNotApplicable reports why a Path Switch Request from target for ranUe cannot be
@@ -3528,13 +3748,23 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
 // access or a stale RanUe onto itself; with them, a request has to name the UE's live N2
 // connection, and the AMF still leaves the UE on its source node unless the switch succeeds.
 //
-// A RanUe restored from the datastore has no source RAN when its source NG-RAN node has no NG
-// connection to this AMF instance. That source cannot be told apart from the target or checked
-// for its access type, but the UE's 3GPP N2 connection is still the one named, so the switch is
-// allowed: rejecting it would fail every Xn handover that reaches another AMF instance.
+// The serving node is compared by its Global RAN Node ID as well as by identity: a RanUe restored
+// from the datastore while its node had no NG connection to this AMF holds a copy of that node's
+// RAN, and a request from the node's later connection must still count as coming from it. A RanUe
+// restored with no RAN at all cannot be checked against its source, but the UE's 3GPP N2
+// connection is still the one named, so the switch is allowed: rejecting it would fail every Xn
+// handover of such a UE.
+//
+// A RAN's access type is known only once its node has run NG Setup with this AMF instance. With
+// the SCTP load balancer, a node that set up its NG interface with another instance, or with this
+// one before it restarted, reaches this instance as a RAN context with no access type, named by
+// the GnbId the load balancer gives, and at most a Global RAN Node ID parsed from it without the
+// gNB ID's bit length (AmfRan.SameNodeAs). Such a RAN is not taken for one on
+// another access: only a RAN known to be on another access is rejected, and the request must
+// still name the UE's 3GPP N2 connection.
 func pathSwitchNotApplicable(target *context.AmfRan, ranUe *context.RanUe, amfUe *context.AmfUe) string {
-	if target.AnType != models.ACCESSTYPE__3_GPP_ACCESS {
-		return fmt.Sprintf("the target RAN is on %q, Xn handover is for 3GPP access", target.AnType)
+	if notOn3gppAccess(target) {
+		return fmt.Sprintf("the target RAN is on %q, Xn handover is for 3GPP access", target.AccessType())
 	}
 	if amfUe.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS) != ranUe {
 		return "the UE is not CM-CONNECTED over 3GPP access through the named NG connection"
@@ -3543,20 +3773,27 @@ func pathSwitchNotApplicable(target *context.AmfRan, ranUe *context.RanUe, amfUe
 	if source == nil {
 		return ""
 	}
-	if source == target {
+	if source.SameNodeAs(target) {
 		return "the request comes from the NG-RAN node already serving the UE"
 	}
-	if source.AnType != models.ACCESSTYPE__3_GPP_ACCESS {
-		return fmt.Sprintf("the source RAN is on %q, Xn handover is for 3GPP access", source.AnType)
+	if notOn3gppAccess(source) {
+		return fmt.Sprintf("the source RAN is on %q, Xn handover is for 3GPP access", source.AccessType())
 	}
 	return ""
 }
 
+// notOn3gppAccess reports whether ran is known to be on an access other than 3GPP access. A RAN
+// whose access type is not known, as one that has not run NG Setup with this AMF instance, is not.
+func notOn3gppAccess(ran *context.AmfRan) bool {
+	return ran.AccessType() != "" && ran.AccessType() != models.ACCESSTYPE__3_GPP_ACCESS
+}
+
 // ueSecurityCapabilitiesMismatch compares received with the UE Security Capabilities IE the AMF
 // builds from the UE 5G security capabilities it stores for amfUe -- the IE a Path Switch Request
-// Acknowledge carries back -- and describes the difference, or returns "" when they match. Each
-// bitmap is compared on the algorithms TS 38.413 9.3.1.86 defines, its first seven bits. A bitmap
-// shorter than the 16 bits the IE requires counts as a mismatch: the stored capabilities are sent.
+// Acknowledge carries back on a mismatch -- and describes the difference, or returns "" when they
+// match. Each bitmap is compared on the algorithms TS 38.413 9.3.1.86 defines, its first seven
+// bits. A bitmap shorter than the 16 bits the IE requires counts as a mismatch: the stored
+// capabilities are sent.
 func ueSecurityCapabilitiesMismatch(amfUe *context.AmfUe, received *ngapType.UESecurityCapabilities) string {
 	stored := amfUe.NgapUESecurityCapabilities()
 	got, want := received, &stored
@@ -3986,7 +4223,7 @@ func HandleHandoverRequired(ctx ctxt.Context, ran *context.AmfRan, message *ngap
 		return
 	}
 
-	amfUe.SetOnGoing(sourceUe.Ran.AnType, &context.OnGoingProcedureWithPrio{
+	amfUe.SetOnGoing(sourceUe.Ran.AccessType(), &context.OnGoingProcedureWithPrio{
 		Procedure: context.OnGoingProcedureN2Handover,
 	})
 	if targetID.Present != ngapType.TargetIDPresentTargetRANNodeID {
@@ -5200,24 +5437,23 @@ func recoverPendingMessageAfterStaleUeNgapID(
 		return
 	}
 
-	// The AMF-assigned id is unique across this AMF, not within one gNB, so the lookup
-	// above can land on a UE belonging to a different gNB. Removing that one and paging
-	// its subscriber on the word of an unrelated peer is worse than doing nothing.
-	if ranUe.Ran != ran {
-		ran.Log.Warnln("error indication names a UE-NGAP-ID held for a different gNB, ignoring it")
-		return
-	}
-
 	// Capture before removing: Remove clears the link in both directions.
-	amfUe := ranUe.AmfUe
+	amfUe := ranUe.GetAmfUe()
 
 	// Remove first. The choice between sending over N2 and paging is made by asking
 	// whether this UE has a live connection, and that has to stop answering yes for a
 	// gNB that just said it does not know the UE -- otherwise the next transfer repeats
 	// this failure, and the paging below would be built for a UE that still looks
 	// connected.
-	if err := ranUe.Remove(); err != nil {
-		ran.Log.Errorf("could not remove the stale UE context: %v", err)
+	//
+	// The AMF-assigned id is unique across this AMF, not within one gNB, so the lookup
+	// above can land on a UE belonging to a different gNB -- one a path switch has just
+	// moved away from this one, say. Removing that one and paging its subscriber on the
+	// word of an unrelated peer is worse than doing nothing, so the UE is removed only
+	// while this gNB still serves it, checked in the same step as the removal.
+	if !ranUe.RemoveFromRan(ran) {
+		ran.Log.Warnln("error indication names a UE-NGAP-ID held for a different gNB, or one already released; ignoring it")
+		return
 	}
 
 	if amfUe == nil {
@@ -5231,7 +5467,7 @@ func recoverPendingMessageAfterStaleUeNgapID(
 		return
 	}
 
-	anType := ran.AnType
+	anType := ran.AccessType()
 	if onGoing := amfUe.GetOnGoing(anType); onGoing.Procedure == context.OnGoingProcedurePaging {
 		amfUe.GmmLog.Infoln("released a stale UE context; a paging procedure is already running for it")
 		return

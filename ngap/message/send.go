@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Intel Corporation
 // Copyright 2019 free5GC.org
 //
 // SPDX-License-Identifier: Apache-2.0
@@ -7,6 +8,7 @@ package message
 
 import (
 	"os"
+	"time"
 
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/logger"
@@ -17,7 +19,26 @@ import (
 	"github.com/omec-project/openapi/v2/models"
 )
 
-func SendToRan(ran *context.AmfRan, packet []byte) {
+// SendToRan sends packet to ran, and reports whether it did: whether it wrote it to the RAN's
+// SCTP association or, behind the SCTP load balancer, queued it for the load balancer. Callers that
+// need not know ignore the result. Behind the load balancer it waits for room in the load
+// balancer's queue for as long as that takes.
+func SendToRan(ran *context.AmfRan, packet []byte) bool {
+	return SendToRanWithin(ran, packet, 0)
+}
+
+// SendToRanWithin is SendToRan, except that behind the SCTP load balancer it waits at most
+// queueTimeout, if positive, for room in the load balancer's queue, and reports false if none
+// came: the message is then not queued, so it is never sent later. A caller that holds a lock
+// while it sends uses it, so that a load balancer stream that has stopped draining its queue
+// cannot keep the lock held.
+//
+// A write to an SCTP association the AMF terminates itself is bounded by the association's send
+// timeout instead (SO_SNDTIMEO, set when it is accepted): a write that finds no room in the send
+// buffer within it fails, with nothing of the message queued, so it too is never sent later.
+//
+// The result is named so that a send that panics, recovered below, reports false.
+func SendToRanWithin(ran *context.AmfRan, packet []byte, queueTimeout time.Duration) (sent bool) {
 	defer func() {
 		if err := recover(); err != nil {
 			// Do not attribute this to the gNB. A lost association is reported by the
@@ -30,7 +51,7 @@ func SendToRan(ran *context.AmfRan, packet []byte) {
 
 	if ran == nil {
 		logger.NgapLog.Errorln("Ran is nil")
-		return
+		return false
 	}
 
 	// A restored AmfRan has no logger: its own guards must not be what panics.
@@ -41,7 +62,7 @@ func SendToRan(ran *context.AmfRan, packet []byte) {
 
 	if len(packet) == 0 {
 		ranLog.Errorln("packet len is 0")
-		return
+		return false
 	}
 
 	if context.AMF_Self().EnableSctpLb {
@@ -50,7 +71,7 @@ func SendToRan(ran *context.AmfRan, packet []byte) {
 		// stops, holding whatever it holds. The guard mirrors the nil-Conn one below.
 		if ran.Amf2RanMsgChan == nil {
 			ranLog.Errorln("Ran msg chan is nil")
-			return
+			return false
 		}
 
 		msg := &sdcoreAmfServer.AmfMessage{VerboseMsg: "Message from AMF"}
@@ -59,27 +80,40 @@ func SendToRan(ran *context.AmfRan, packet []byte) {
 		msg.AmfId = os.Getenv("HOSTNAME")
 		msg.GnbIpAddr = ran.GnbIp
 		msg.GnbId = ran.GnbId
-		ran.Amf2RanMsgChan <- msg
-	} else {
-		if ran.Conn == nil {
-			ranLog.Errorln("Ran conn is nil")
-			return
+		if queueTimeout <= 0 {
+			ran.Amf2RanMsgChan <- msg
+			return true
 		}
-
-		if ran.Conn.RemoteAddr() == nil {
-			ranLog.Errorln("Ran addr is nil")
-			return
-		}
-
-		ranLog.Debugln("send NGAP message To Ran")
-
-		if n, err := ran.Conn.Write(packet); err != nil {
-			ranLog.Errorf("send error: %+v", err)
-			return
-		} else {
-			ranLog.Debugf("Write %d bytes", n)
+		timer := time.NewTimer(queueTimeout)
+		defer timer.Stop()
+		select {
+		case ran.Amf2RanMsgChan <- msg:
+			return true
+		case <-timer.C:
+			ranLog.Errorf("load balancer queue full for %v; message not sent", queueTimeout)
+			return false
 		}
 	}
+
+	if ran.Conn == nil {
+		ranLog.Errorln("Ran conn is nil")
+		return false
+	}
+
+	if ran.Conn.RemoteAddr() == nil {
+		ranLog.Errorln("Ran addr is nil")
+		return false
+	}
+
+	ranLog.Debugln("send NGAP message To Ran")
+
+	n, err := ran.Conn.Write(packet)
+	if err != nil {
+		ranLog.Errorf("send error: %+v", err)
+		return false
+	}
+	ranLog.Debugf("Write %d bytes", n)
+	return true
 }
 
 func SendToRanUe(ue *context.RanUe, packet []byte) {
@@ -221,11 +255,57 @@ func SendUEContextReleaseCommand(ue *context.RanUe, action context.RelAction, ca
 	// a field another goroutine clears, so the call can land on the nil the check just
 	// ruled out.
 	if amfUe := ue.GetAmfUe(); amfUe != nil && ue.Ran != nil {
-		amfUe.SetReleaseCause(ue.Ran.AnType, &context.CauseAll{
+		amfUe.SetReleaseCause(ue.Ran.AccessType(), &context.CauseAll{
 			NgapCause: models.NewNgApCause(int32(causePresent), int32(cause)),
 		})
 	}
 	SendToRanUe(ue, pkt)
+}
+
+// SendUEContextReleaseCommandWhileServedBy sends target a UE Context Release Command for ue, as
+// SendUEContextReleaseCommand does, but only while ue is served by target and no AttachRanUe has
+// replaced it since its count was replacements (RanUe.Replacements), and reports whether it sent
+// it. The command is built before the hold and sent under it (RanUe.WhileServedByUnlessReplaced):
+// a reset or teardown of target, which frees the UE NGAP IDs the command names, comes either
+// before the send, which then does not happen, or after it; so does a replacement, whose UE the
+// release action and cause recorded below would otherwise reach. The cause, recorded after the
+// hold since recording it takes the UE's Mutex, is recorded only while ue is still the UE's
+// connection (AmfUe.SetReleaseCauseIfConnectedBy). Behind the SCTP load balancer it waits at most
+// queueTimeout for room in the load balancer's queue (SendToRanWithin). The release action and
+// cause are recorded only once the command is sent; the cause after the hold, since recording it
+// takes the UE's Mutex.
+func SendUEContextReleaseCommandWhileServedBy(ue *context.RanUe, target *context.AmfRan, replacements uint64,
+	action context.RelAction, causePresent int, cause aper.Enumerated, queueTimeout time.Duration,
+) bool {
+	if ue == nil {
+		logger.NgapLog.Errorln("RanUe is nil")
+		return false
+	}
+
+	ue.Log.Infoln("send UE Context Release Command")
+
+	pkt, err := BuildUEContextReleaseCommand(ue, causePresent, cause)
+	if err != nil {
+		ue.Log.Errorf("build UEContextReleaseCommand failed: %s", err.Error())
+		return false
+	}
+	sent := false
+	ue.WhileServedByUnlessReplaced(target, replacements, func() {
+		if sent = SendToRanWithin(target, pkt, queueTimeout); sent {
+			ue.ReleaseAction = action
+		}
+	})
+	if !sent {
+		return false
+	}
+	// Only while ue is still the UE's connection: one that replaced it since would otherwise take
+	// this release's cause for its own.
+	if amfUe := ue.GetAmfUe(); amfUe != nil && !amfUe.SetReleaseCauseIfConnectedBy(target.AccessType(), ue,
+		replacements, &context.CauseAll{NgapCause: models.NewNgApCause(int32(causePresent), int32(cause))}) {
+		ue.Log.Infof("AmfUeNgapID[%d] was replaced as its UE's connection; its release cause is not recorded",
+			ue.AmfUeNgapId)
+	}
+	return true
 }
 
 func SendErrorIndication(ran *context.AmfRan, amfUeNgapId, ranUeNgapId *int64, cause *ngapType.Cause,
@@ -439,7 +519,7 @@ func SendHandoverPreparationFailure(sourceUe *context.RanUe, cause ngapType.Caus
 		sourceUe.Log.Errorln("amfUe is nil")
 		return
 	}
-	amfUe.SetOnGoing(sourceUe.Ran.AnType, &context.OnGoingProcedureWithPrio{
+	amfUe.SetOnGoing(sourceUe.Ran.AccessType(), &context.OnGoingProcedureWithPrio{
 		Procedure: context.OnGoingProcedureNothing,
 	})
 	pkt, err := BuildHandoverPreparationFailure(sourceUe, cause, criticalityDiagnostics)
@@ -513,8 +593,29 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, cau
 	SendToRanUe(targetUe, pkt)
 }
 
+// PathSwitchQueueTimeout bounds how long the answers to a Path Switch Request wait for room in the
+// SCTP load balancer's queue: SendPathSwitchRequestAcknowledge, SendPathSwitchRequestFailure, and
+// SendUEContextReleaseCommandWhileServedBy for a path switch that could not be acknowledged. All
+// run on the UE's own handler, which handles the UE's next message only once they return; the
+// acknowledgement and the release also wait holding the RanUe's lock, which a reset or teardown of
+// the target takes to remove the RanUe. A variable, so that tests can shorten it.
+var PathSwitchQueueTimeout = time.Second
+
+// SendPathSwitchRequestAcknowledge sends target a Path Switch Request Acknowledge for ue that
+// carries nh and ncc as its {NH, NCC} pair, and reports whether it sent it. It sends it only while
+// ue is served by target and no AttachRanUe has replaced it since its count was replacements
+// (RanUe.Replacements), and runs commit, if not nil, once the acknowledgement has been written to
+// target's association or queued for the SCTP load balancer, under the same hold
+// (RanUe.WhileServedByUnlessReplaced): a reset or teardown of target, any other removal of ue, or
+// a replacement of it -- an Initial UE Message from the UE, whose new connection the {NH, NCC}
+// pair is not for -- comes either before both, which then do not happen, or after both. An acknowledgement that cannot be sent, or
+// for which the load balancer's queue has no room within PathSwitchQueueTimeout, is not
+// committed. commit must take no lock.
+//
 // pduSessionResourceSwitchedList: provided by AMF, and the transfer data is from SMF
 // pduSessionResourceReleasedList: provided by AMF, and the transfer data is from SMF
+// ueSecurityCapabilities: the UE Security Capabilities IE to include, or nil to leave it out
+// (TS 33.501 6.7.3.1)
 // newSecurityContextIndicator: if AMF has activated a new 5G NAS security context, set it to true,
 // otherwise set to false
 // coreNetworkAssistanceInformation: provided by AMF, based on collection of UE behaviour statistics
@@ -524,38 +625,51 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, cau
 // criticalityDiagnostics: from received node when received not comprehended IE or missing IE
 func SendPathSwitchRequestAcknowledge(
 	ue *context.RanUe,
+	target *context.AmfRan,
+	replacements uint64,
 	pduSessionResourceSwitchedList ngapType.PDUSessionResourceSwitchedList,
 	pduSessionResourceReleasedList ngapType.PDUSessionResourceReleasedListPSAck,
+	ueSecurityCapabilities *ngapType.UESecurityCapabilities,
+	nh []byte, ncc uint8,
 	newSecurityContextIndicator bool,
 	coreNetworkAssistanceInformation *ngapType.CoreNetworkAssistanceInformationForInactive,
 	rrcInactiveTransitionReportRequest *ngapType.RRCInactiveTransitionReportRequest,
 	criticalityDiagnostics *ngapType.CriticalityDiagnostics,
-) {
+	commit func(),
+) bool {
 	if ue == nil {
 		logger.NgapLog.Errorln("RanUe is nil")
-		return
+		return false
 	}
 
 	ue.Log.Infoln("send Path Switch Request Acknowledge")
 
 	if len(pduSessionResourceSwitchedList.List) > context.MaxNumOfPDUSessions {
 		ue.Log.Errorln("Pdu List out of range")
-		return
+		return false
 	}
 
 	if len(pduSessionResourceReleasedList.List) > context.MaxNumOfPDUSessions {
 		ue.Log.Errorln("Pdu List out of range")
-		return
+		return false
 	}
 
+	// Built before the hold: building reads the UE under its Mutex, which nothing run under the
+	// hold may take.
 	pkt, err := BuildPathSwitchRequestAcknowledge(ue, pduSessionResourceSwitchedList, pduSessionResourceReleasedList,
-		newSecurityContextIndicator, coreNetworkAssistanceInformation, rrcInactiveTransitionReportRequest,
-		criticalityDiagnostics)
+		ueSecurityCapabilities, nh, ncc, newSecurityContextIndicator, coreNetworkAssistanceInformation,
+		rrcInactiveTransitionReportRequest, criticalityDiagnostics)
 	if err != nil {
 		ue.Log.Errorf("build PathSwitchRequestAcknowledge failed: %s", err.Error())
-		return
+		return false
 	}
-	SendToRanUe(ue, pkt)
+	sent := false
+	served := ue.WhileServedByUnlessReplaced(target, replacements, func() {
+		if sent = SendToRanWithin(target, pkt, PathSwitchQueueTimeout); sent && commit != nil {
+			commit()
+		}
+	})
+	return served && sent
 }
 
 // pduSessionResourceReleasedList: provided by AMF, and the transfer data is from SMF
@@ -580,7 +694,12 @@ func SendPathSwitchRequestFailure(
 		ran.Log.Errorf("build PathSwitchRequestFailure failed: %s", err.Error())
 		return
 	}
-	SendToRan(ran, pkt)
+	// Bounded as the acknowledgement is: this runs on the UE's handler, which takes the UE's next
+	// message only once it returns. The rejection changes nothing at the AMF, so one that cannot
+	// be sent is only logged; the target, not answered, keeps the UE on its source.
+	if !SendToRanWithin(ran, pkt, PathSwitchQueueTimeout) {
+		ran.Log.Warnf("Path Switch Request Failure for AmfUeNgapID[%d] not sent", amfUeNgapId)
+	}
 }
 
 // RanStatusTransferTransparentContainer from Uplink Ran Configuration Transfer

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022-present Intel Corporation
+// Copyright (C) 2022-2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -421,6 +421,12 @@ func (context *AMFContext) NewAmfRanId(GnbId string) *AmfRan {
 	return &ran
 }
 
+// identifiesOneNode reports whether gnbId can name a single NG-RAN node: it is not empty and
+// carries a node ID after the "<mcc>:<mnc>:" prefix SetRanId gives it.
+func identifiesOneNode(gnbId string) bool {
+	return gnbId != "" && !strings.HasSuffix(gnbId, ":")
+}
+
 // AmfRanFindByGnbId returns the RAN with this GnbId, in either SCTP mode.
 //
 // AmfRanPool is keyed three ways: by net.Conn when the AMF terminates SCTP itself
@@ -445,7 +451,7 @@ func (context *AMFContext) AmfRanFindByGnbId(gnbId string) (*AmfRan, bool) {
 		return value.(*AmfRan), ok
 	}
 
-	if gnbId == "" || strings.HasSuffix(gnbId, ":") {
+	if !identifiesOneNode(gnbId) {
 		return nil, false
 	}
 
@@ -473,23 +479,14 @@ func (context *AMFContext) AmfRanFindByRanID(ranNodeID models.GlobalRanNodeId) (
 	var ok bool
 	context.AmfRanPool.Range(func(key, value any) bool {
 		amfRan, isRan := value.(*AmfRan)
-		if !isRan || amfRan.RanId == nil {
+		if !isRan {
 			return true
 		}
-		if amfRan.RanId.PlmnId != ranNodeID.PlmnId {
+		identity := amfRan.nodeIdentity()
+		if identity.id == nil {
 			return true
 		}
-		var match bool
-		switch amfRan.RanPresent {
-		case RanPresentGNbId:
-			match = amfRan.RanId.GNbId != nil && ranNodeID.GNbId != nil &&
-				amfRan.RanId.GNbId.GNBValue == ranNodeID.GNbId.GNBValue
-		case RanPresentNgeNbId:
-			match = equalStrPtr(amfRan.RanId.NgeNbId, ranNodeID.NgeNbId)
-		case RanPresentN3IwfId:
-			match = equalStrPtr(amfRan.RanId.N3IwfId, ranNodeID.N3IwfId)
-		}
-		if match {
+		if sameRanNodeID(identity.present, identity.id, &ranNodeID) {
 			ran = amfRan
 			ok = true
 			return false
@@ -499,9 +496,37 @@ func (context *AMFContext) AmfRanFindByRanID(ranNodeID models.GlobalRanNodeId) (
 	return ran, ok
 }
 
-// equalStrPtr reports whether both pointers are set and point to equal strings.
-func equalStrPtr(a, b *string) bool {
-	return a != nil && b != nil && *a == *b
+// ranNodeIDValue returns the node ID of the type present carried by id, and whether id carries
+// one of that type.
+func ranNodeIDValue(present int, id *models.GlobalRanNodeId) (string, bool) {
+	switch present {
+	case RanPresentGNbId:
+		if gnbID, ok := id.GetGNbIdOk(); ok {
+			return gnbID.GetGNBValue(), true
+		}
+	case RanPresentNgeNbId:
+		if id.HasNgeNbId() {
+			return id.GetNgeNbId(), true
+		}
+	case RanPresentN3IwfId:
+		if id.HasN3IwfId() {
+			return id.GetN3IwfId(), true
+		}
+	}
+	return "", false
+}
+
+// sameRanNodeID reports whether a and b carry the same PLMN and the same node ID of the type
+// present. A Global RAN Node ID is the PLMN plus the node ID (TS 38.413 9.3.1.5), and node IDs
+// are only unique within a PLMN.
+func sameRanNodeID(present int, a, b *models.GlobalRanNodeId) bool {
+	aPlmn, bPlmn := a.GetPlmnId(), b.GetPlmnId()
+	if aPlmn.GetMcc() != bPlmn.GetMcc() || aPlmn.GetMnc() != bPlmn.GetMnc() {
+		return false
+	}
+	aValue, aOk := ranNodeIDValue(present, a)
+	bValue, bOk := ranNodeIDValue(present, b)
+	return aOk && bOk && aValue == bValue
 }
 
 func (context *AMFContext) DeleteAmfRan(conn net.Conn) {

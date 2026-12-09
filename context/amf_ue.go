@@ -1,4 +1,4 @@
-// Copyright (c) 2022-present Intel Corporation
+// Copyright (C) 2022-2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -401,7 +401,7 @@ func (ue *AmfUe) UnmarshalJSON(data []byte) error {
 		if anType == models.ACCESSTYPE__3_GPP_ACCESS {
 			continue
 		}
-		if ranUe == nil || ranUe.Ran == nil || ranUe.Ran.AnType != anType {
+		if ranUe == nil || ranUe.Ran == nil || ranUe.Ran.AccessType() != anType {
 			delete(ue.RanUe, anType)
 		}
 	}
@@ -971,10 +971,16 @@ func (ue *AmfUe) Remove() {
 	}
 }
 
+// DetachRanUe drops the UE's RanUe over anType. The RanUe is counted as replaced, as AttachRanUe
+// counts the one it replaces: it is no longer the UE's connection, and a path switch of it must
+// not complete (RanUe.Replacements).
 func (ue *AmfUe) DetachRanUe(anType models.AccessType) {
 	ue.Mutex.Lock()
 	defer ue.Mutex.Unlock()
 
+	if old := ue.RanUe[anType]; old != nil {
+		old.countReplacement()
+	}
 	delete(ue.RanUe, anType)
 }
 
@@ -1001,7 +1007,7 @@ func ranUeDetachGrace() time.Duration {
 
 func (ue *AmfUe) AttachRanUe(ranUe *RanUe) {
 	/* detach any RanUe associated to it */
-	anType := ranUe.Ran.AnType
+	anType := ranUe.Ran.AccessType()
 	ue.Mutex.Lock()
 	oldRanUe := ue.RanUe[anType]
 	if oldRanUe == ranUe {
@@ -1017,10 +1023,11 @@ func (ue *AmfUe) AttachRanUe(ranUe *RanUe) {
 	// just attached, and methods holding this lock log through them.
 	ue.updateAttachedRanUeLogs(ranUe)
 	// Counted under the lock the timer checks the count under, so a timer that wakes after
-	// this replacement sees it.
+	// this replacement sees it, and under the old RanUe's own lock, so that a path switch of it
+	// either completes before this replacement or sees it (RanUe.countReplacement).
 	var replacement uint64
 	if oldRanUe != nil {
-		replacement = oldRanUe.replacements.Add(1)
+		replacement = oldRanUe.countReplacement()
 	}
 	ue.Mutex.Unlock()
 
@@ -1264,19 +1271,41 @@ func (ue *AmfUe) DerivateAnKey(anType models.AccessType) {
 
 // NH Derivation function defined in TS 33.501 Annex A.10
 func (ue *AmfUe) DerivateNH(syncInput []byte) {
-	P0 := syncInput
-	L0 := ueauth.KDFLen(P0)
+	nh, err := ue.deriveNH(syncInput)
+	if err != nil {
+		logger.ContextLog.Error(err)
+		return
+	}
+	ue.NH = nh
+}
 
-	KamfBytes, err := hex.DecodeString(ue.Kamf)
+// deriveNH derives an NH from KAMF and syncInput, the SYNC-input (TS 33.501 A.10).
+func (ue *AmfUe) deriveNH(syncInput []byte) ([]byte, error) {
+	kamf, err := hex.DecodeString(ue.Kamf)
 	if err != nil {
-		logger.ContextLog.Error(err)
-		return
+		return nil, err
 	}
-	ue.NH, err = ueauth.GetKDFValue(KamfBytes, ueauth.FC_FOR_NH_DERIVATION, P0, L0)
+	return ueauth.GetKDFValue(kamf, ueauth.FC_FOR_NH_DERIVATION, syncInput, ueauth.KDFLen(syncInput))
+}
+
+// NextNH returns the {NH, NCC} pair that follows the UE's current one -- the NH derived from the
+// current NH, and the NCC one up (TS 33.501 6.9.2.1.1, A.10) -- without changing the UE's. A
+// procedure that may yet fail to hand the pair over computes it with NextNH and makes it the UE's
+// with SetNH once it does; UpdateNH does both at once.
+func (ue *AmfUe) NextNH() ([]byte, uint8, error) {
+	nh, err := ue.deriveNH(ue.NH)
 	if err != nil {
-		logger.ContextLog.Error(err)
-		return
+		return nil, 0, err
 	}
+	// NCC valid range is 0–7
+	return nh, (ue.NCC + 1) % 8, nil
+}
+
+// SetNH makes nh and ncc the UE's {NH, NCC} pair. It takes no lock, so it can be called while a
+// RanUe's own lock is held (RanUe.WhileServedBy); like UpdateNH, it runs on the UE's NGAP handler.
+func (ue *AmfUe) SetNH(nh []byte, ncc uint8) {
+	ue.NH = nh
+	ue.NCC = ncc
 }
 
 func (ue *AmfUe) UpdateSecurityContext(anType models.AccessType) {
@@ -1544,6 +1573,25 @@ func (ue *AmfUe) SetReleaseCause(anType models.AccessType, cause *CauseAll) {
 	defer ue.Mutex.Unlock()
 
 	ue.ReleaseCause[anType] = cause
+}
+
+// SetReleaseCauseIfConnectedBy records cause as the UE's release cause over anType, as
+// SetReleaseCause does, but only while ranUe is the UE's connection over anType and has not been
+// replaced since its count was replacements (RanUe.Replacements), and reports whether it did. The
+// cause is the UE's over the whole access type: one recorded for a release of a connection that
+// has been replaced would reach the release of the connection that replaced it. Replacements are
+// counted under the lock this checks under (AttachRanUe, DetachRanUe).
+func (ue *AmfUe) SetReleaseCauseIfConnectedBy(anType models.AccessType, ranUe *RanUe, replacements uint64,
+	cause *CauseAll,
+) bool {
+	ue.Mutex.Lock()
+	defer ue.Mutex.Unlock()
+
+	if ue.RanUe[anType] != ranUe || ranUe.Replacements() != replacements {
+		return false
+	}
+	ue.ReleaseCause[anType] = cause
+	return true
 }
 
 // SetRegistrationArea replaces the registration area of an access type.
@@ -1846,8 +1894,9 @@ func (ue *AmfUe) SmContextFindByPDUSessionID(pduSessionID int32) (*SmContext, bo
 	}
 }
 
-// isRemoved reports whether Remove has run for the UE.
-func (ue *AmfUe) isRemoved() bool {
+// IsRemoved reports whether Remove has run for the UE: its context is gone from this AMF -- it
+// was released, or another AMF instance owns it now -- and nothing may act on it here or store it.
+func (ue *AmfUe) IsRemoved() bool {
 	ue.Mutex.Lock()
 	defer ue.Mutex.Unlock()
 	return ue.removed

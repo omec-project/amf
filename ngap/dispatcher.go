@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022-present Intel Corporation
+// Copyright (C) 2022-2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -193,12 +193,20 @@ func Dispatch(conn net.Conn, msg []byte) {
 			SctplbMsg: nil,
 			Handler:   NgapMsgHandler,
 		}
-		if ranUe.Ran.GnbId == ran.GnbId {
+		// One locked read of the RanUe's RAN. A RanUe restored from the datastore with no RAN has
+		// none; the message is still queued, so that a Path Switch Request for it from the node it
+		// moved to reaches its handler.
+		// The GnbIds are read under the lock NG Setup writes them under (GetGnbId).
+		switch servingRan, gnbID := ranUe.ServingRan(), ran.GetGnbId(); {
+		case servingRan == nil:
+			amfUe.TxLog.Infof("UE has no serving RAN; message from RAN gNB id:%s", gnbID)
+		case servingRan.GetGnbId() == gnbID:
 			amfUe.TxLog.Infoln("gnbid match")
-			ranUe.Ran.Conn = conn
-		} else {
+			servingRan.Conn = conn
+		default:
 			amfUe.TxLog.Infoln("gnbid differ")
-			amfUe.TxLog.Infof("In case of Xn handover source RAN gNB id:%s, target RAN gNB id:%s", ranUe.Ran.GnbId, ran.GnbId)
+			amfUe.TxLog.Infof("In case of Xn handover source RAN gNB id:%s, target RAN gNB id:%s",
+				servingRan.GetGnbId(), gnbID)
 		}
 		if !eventChannel.SubmitMessage(ngapMsg) {
 			ran.Log.Debugln("UE removed; dropping its NGAP message")
@@ -208,8 +216,10 @@ func Dispatch(conn net.Conn, msg []byte) {
 	}
 }
 
+// NgapMsgHandler handles, on ue's event channel, an NGAP message Dispatch or DispatchLb queued
+// there, with a context that says so (context.OnEventChannelOf).
 func NgapMsgHandler(ue *context.AmfUe, msg context.NgapMsg) {
-	DispatchNgapMsg(ctxt.Background(), msg.Ran, msg.NgapMsg, msg.SctplbMsg)
+	DispatchNgapMsg(context.OnEventChannelOf(ctxt.Background(), ue), msg.Ran, msg.NgapMsg, msg.SctplbMsg)
 }
 
 func DispatchNgapMsg(ctx ctxt.Context, ran *context.AmfRan, pdu *ngapType.NGAPPDU, sctplbMsg *sdcoreAmfServer.SctplbMessage) {

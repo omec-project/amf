@@ -625,6 +625,17 @@ func unmarkedNow() (counts [len(unmarked)]uint64) {
 // hold it for map operations only, never across the datastore.
 var restoreMu sync.Mutex
 
+// releasingAmfUeNgapIDs counts, per AMF-UE-NGAP-ID, the removals that have taken a RanUe holding
+// it out of RanUePool and are releasing it (RanUe.releaseAmfUeNgapID), which they do without
+// restoreMu. A restore that would publish a RanUe under such an id publishes nothing, waits for
+// the release holding no lock (DbFetch, awaitAmfUeNgapIDRelease), and reads again, so that the
+// release still comes before the publication, as it did when it was made under restoreMu: the id
+// is not handed out again while the restored RanUe holds it. Guarded by restoreMu.
+var releasingAmfUeNgapIDs = map[int64]int{}
+
+// releasedAmfUeNgapID is broadcast whenever a removal has finished releasing an AMF-UE-NGAP-ID.
+var releasedAmfUeNgapID = sync.NewCond(&restoreMu)
+
 // restoreAttempts bounds how often a lookup reads again because a release finished during
 // its read. A lookup that runs out treats the UE as absent rather than risk restoring a
 // deleted context.
@@ -670,7 +681,14 @@ func DbFetch(collName string, filter bson.M) *AmfUe {
 		return nil
 	}
 	for range restoreAttempts {
-		if ue, readAgain := dbFetchOnce(collName, filter); !readAgain {
+		ue, readAgain, releasing := dbFetchOnce(collName, filter)
+		if releasing != 0 {
+			// Waited for here, holding nothing: dbFetchOnce returns without dbMutex, so only a
+			// restore of this id waits for the DRSM to release it.
+			awaitAmfUeNgapIDRelease(releasing)
+			continue
+		}
+		if !readAgain {
 			return ue
 		}
 	}
@@ -681,8 +699,10 @@ func DbFetch(collName string, filter bson.M) *AmfUe {
 
 // dbFetchOnce reads and restores once. readAgain reports that a release finished during
 // the read: if it was this UE's, its delete has landed and the document read may be the
-// one it deleted, so nothing was published and the caller should read again.
-func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool) {
+// one it deleted, so nothing was published and the caller should read again. releasing, if
+// not 0, is the AMF-UE-NGAP-ID of the restored RanUe, which a removal is releasing: nothing was
+// published, and the caller should wait for the release (awaitAmfUeNgapIDRelease) and read again.
+func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool, releasing int64) {
 	unmarkedBefore := unmarkedNow()
 	result, getOneErr := mongoapi.CommonDBClient.RestfulAPIGetOne(collName, filter)
 	if getOneErr != nil {
@@ -690,7 +710,7 @@ func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool) {
 	}
 
 	if len(result) == 0 {
-		return nil, false
+		return nil, false, 0
 	}
 
 	ue, err := decodeStoredUe(result)
@@ -700,7 +720,7 @@ func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool) {
 		// rather than a subscriber to go looking for.
 		logger.DataRepoLog.Errorf("stored UE context exists but could not be decoded: %v", err)
 
-		return nil, false
+		return nil, false, 0
 	}
 
 	dbMutex.Lock()
@@ -715,7 +735,7 @@ func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool) {
 		// Callers already handle a nil return from this function.
 		logger.DataRepoLog.Errorln("amfue restored without a 3GPP RanUe, discarding it")
 
-		return nil, false
+		return nil, false, 0
 	}
 
 	ranUe.SetAmfUe(ue)
@@ -740,6 +760,13 @@ func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool) {
 	// publication is done, and its Remove then takes the UE out of UePool.
 	shard := unmarkedShard(ue.Supi)
 	restoreMu.Lock()
+	// Not published while a removal is releasing the id the restored RanUe holds, which it does
+	// without restoreMu: the release has to come first. Not waited for here either, which would
+	// hold dbMutex, and every other restore with it, for as long as the DRSM takes.
+	if id := ranUe.AmfUeNgapId; id != 0 && releasingAmfUeNgapIDs[id] > 0 {
+		restoreMu.Unlock()
+		return nil, false, id
+	}
 	deleting := beingDeleted[ue.Supi] > 0
 	releasedDuringRead := unmarked[shard].Load() != unmarkedBefore[shard]
 	var held *AmfUe
@@ -771,16 +798,26 @@ func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool) {
 	switch {
 	case deleting:
 		logger.DataRepoLog.Infof("not restoring the stored context for %s: its release is deleting it", ue.Supi)
-		return nil, false
+		return nil, false, 0
 	case releasedDuringRead:
-		return nil, true
+		return nil, true, 0
 	case held != nil:
 		logger.DataRepoLog.Infof("not restoring the stored context for %s: the AMF already holds it", ue.Supi)
-		return held, false
+		return held, false, 0
 	}
 
 	ue.TxLog.Debugln("amfue fetched")
-	return ue, false
+	return ue, false, 0
+}
+
+// awaitAmfUeNgapIDRelease waits until no removal is releasing the AMF-UE-NGAP-ID id.
+func awaitAmfUeNgapIDRelease(id int64) {
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+
+	for releasingAmfUeNgapIDs[id] > 0 {
+		releasedAmfUeNgapID.Wait()
+	}
 }
 
 func DbFetchRanUeByRanUeNgapID(ranUeNgapID int64, ran *AmfRan) *RanUe {
