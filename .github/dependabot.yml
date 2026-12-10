@@ -27,11 +27,13 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      opentelemetry:
-        patterns:
-          - "go.opentelemetry.io/otel*"
       omec-project:
         patterns:
+          - "github.com/omec-project/*"
+      go-deps:
+        patterns:
+          - "*"
+        exclude-patterns:
           - "github.com/omec-project/*"
   - package-ecosystem: github-actions
     directory: /
