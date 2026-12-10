@@ -14,6 +14,7 @@ import (
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/amf/nas/nas_security"
 	"github.com/omec-project/amf/protos/sdcoreAmfServer"
+	"github.com/omec-project/ngap/v2/ngapType"
 	"github.com/omec-project/openapi/v2/models"
 )
 
@@ -65,13 +66,14 @@ func HandleNAS(ctx ctxt.Context, ue *context.RanUe, procedureCode int64, nasPdu 
 			}
 		}
 
-		ue.Log.Infoln("Antype from new RanUe:", ue.Ran.AnType)
+		ue.Log.Infoln("Antype from new RanUe:", ue.Ran.AccessType())
 		// AnType is set in SetRanId function. This is called
 		// when we handle NGSetup. In case of sctplb enabled,
 		// we dont call this function when AMF restarts. So we
 		// need to set the AnType from stored Information.
+		// LearnAnType sets it only when NG Setup has not, under the lock it is read under.
 		if amfSelf.EnableSctpLb {
-			ue.Ran.AnType = models.ACCESSTYPE__3_GPP_ACCESS
+			ue.Ran.LearnAnType(models.ACCESSTYPE__3_GPP_ACCESS)
 		}
 		amfUe.AttachRanUe(ue)
 
@@ -79,7 +81,7 @@ func HandleNAS(ctx ctxt.Context, ue *context.RanUe, procedureCode int64, nasPdu 
 
 		nasMsg := context.NasMsg{
 			Context:       ctx,
-			AnType:        ue.Ran.AnType,
+			AnType:        ue.Ran.AccessType(),
 			NasMsg:        nasPdu,
 			ProcedureCode: procedureCode,
 			Handler:       DispatchMsg,
@@ -91,15 +93,37 @@ func HandleNAS(ctx ctxt.Context, ue *context.RanUe, procedureCode int64, nasPdu 
 		return
 	}
 	if amfSelf.EnableSctpLb {
-		ue.Ran.AnType = models.ACCESSTYPE__3_GPP_ACCESS
+		ue.Ran.LearnAnType(models.ACCESSTYPE__3_GPP_ACCESS)
 	}
 
-	msg, err := nas_security.Decode(amfUe, ue.Ran.AnType, nasPdu)
+	// The NAS message of an Initial UE Message for a UE the AMF holds runs on the UE's event
+	// channel, as one for a UE found by its NAS identity above does. Dispatch finds a UE named by
+	// its 5G-S-TMSI and queues the whole Initial UE Message there, so its NAS message is handled
+	// here, where it is. One HandleInitialUEMessage found only itself -- the UE was restored or
+	// registered after Dispatch looked for it -- runs on a goroutine of its own, and handled
+	// there the message would race the UE's other work: a Service Request activating a PDU
+	// session's user plane while a path switch of the connection it replaced deactivates it. That
+	// one is queued.
+	if procedureCode == ngapType.ProcedureCodeInitialUEMessage && !context.RunsOnEventChannelOf(ctx, amfUe) {
+		nasMsg := context.NasMsg{
+			Context:       ctx,
+			AnType:        ue.Ran.AccessType(),
+			NasMsg:        nasPdu,
+			ProcedureCode: procedureCode,
+			Handler:       DispatchMsg,
+		}
+		if !amfUe.SetEventChannel(ctx).SubmitMessage(nasMsg) {
+			ue.Log.Debugln("UE removed; dropping its NAS message")
+		}
+		return
+	}
+
+	msg, err := nas_security.Decode(amfUe, ue.Ran.AccessType(), nasPdu)
 	if err != nil {
 		amfUe.NASLog.Errorln(err)
 		return
 	}
-	if err := Dispatch(ctx, amfUe, ue.Ran.AnType, procedureCode, msg); err != nil {
+	if err := Dispatch(ctx, amfUe, ue.Ran.AccessType(), procedureCode, msg); err != nil {
 		amfUe.NASLog.Errorf("handle NAS Error: %v", err)
 	}
 }

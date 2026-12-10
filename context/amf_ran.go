@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022-present Intel Corporation
+// Copyright (C) 2022-2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 //
@@ -36,9 +36,12 @@ type AmfRan struct {
 	RanPresent int
 	RanId      *models.GlobalRanNodeId
 	Name       string
-	AnType     models.AccessType
-	GnbIp      string `json:"-"` // TODO to be removed
-	GnbId      string // RanId in string format, i.e.,mcc:mnc:gnbid
+	// AnType is the RAN's access type. It is written while the RAN serves UEs -- by NG Setup, and
+	// by LearnAnType for a RAN behind the SCTP load balancer -- so at run time it is read through
+	// AccessType and written under anTypeMu.
+	AnType models.AccessType
+	GnbIp  string `json:"-"` // TODO to be removed
+	GnbId  string // RanId in string format, i.e.,mcc:mnc:gnbid
 	/* socket Connect*/
 	Conn net.Conn `json:"-"`
 	/* Supported TA List */
@@ -52,6 +55,9 @@ type AmfRan struct {
 	Log *zap.SugaredLogger `json:"-"`
 
 	ranStateMu sync.RWMutex
+	// anTypeMu guards AnType. It is its own lock, not ranStateMu, so that AnType can be read by
+	// code that holds ranStateMu.
+	anTypeMu sync.RWMutex
 	// statsMu makes "read the list, then write the gauge from it" one step. Every NGAP
 	// message is dispatched in its own goroutine, so a configuration update replacing the
 	// list can otherwise land between another goroutine's snapshot and its write, and that
@@ -153,6 +159,9 @@ func (ran *AmfRan) NewRanUe(ranUeNgapID int64) (*RanUe, error) {
 	return &ranUe, nil
 }
 
+// RemoveAllUeInRan removes every RanUe ran lists. A RanUe that a path switch has moved to another
+// RAN since the snapshot -- its target lists it before its source stops doing so -- is left to
+// that RAN: RemoveFromRan removes only a RanUe still listed on ran.
 func (ran *AmfRan) RemoveAllUeInRan() {
 	// snapshot under read lock to avoid deadlock: Remove() acquires write lock
 	ran.ranStateMu.RLock()
@@ -162,8 +171,9 @@ func (ran *AmfRan) RemoveAllUeInRan() {
 	}
 	ran.ranStateMu.RUnlock()
 	for _, ranUe := range ranUes {
-		if err := ranUe.Remove(); err != nil {
-			logger.ContextLog.Errorf("Remove RanUe error: %v", err)
+		if !ranUe.RemoveFromRan(ran) {
+			logger.ContextLog.Infof("RanUe[AmfUeNgapID: %d] has moved to another RAN or was removed; "+
+				"not removing it with Ran[Name: %s]", ranUe.AmfUeNgapId, ran.Name)
 		}
 	}
 }
@@ -190,7 +200,7 @@ func (ran *AmfRan) RanUeFindByRanUeNgapID(ranUeNgapID int64) *RanUe {
 		ran.ranStateMu.Lock()
 		defer ran.ranStateMu.Unlock()
 		ranUe = DbFetchRanUeByRanUeNgapID(ranUeNgapID, ran)
-		if ranUe != nil && ranUe.listOn(ran, ranUeNgapID) {
+		if ranUe != nil && ranUe.listOn(ran, ranUeNgapID, nil) {
 			return ranUe
 		}
 	}
@@ -198,28 +208,162 @@ func (ran *AmfRan) RanUeFindByRanUeNgapID(ranUeNgapID int64) *RanUe {
 	return nil
 }
 
+// SameNodeAs reports whether ran and other are the same NG-RAN node: the same RAN context, or two
+// contexts with the same Global RAN Node ID (TS 38.413 9.3.1.5) -- the PLMN, the node ID type and
+// value, and for a gNB ID, a bit string of 22 to 32 bits (TS 38.413 9.3.1.6), its length when both
+// contexts know it. The second case covers the copy of a RAN that a UE context restored from the datastore holds when
+// that node had no NG connection to this AMF at the restore: the node's connection made later is
+// a different context. A node ID with an empty value, as one that came on an extension arm
+// leaves, does not identify a node, so it matches no other context.
+//
+// With the SCTP load balancer, a node that ran NG Setup with another AMF instance, or with this one
+// before it restarted, reaches this one as a context the load balancer names by its GnbId. Made by
+// the load balancer's INIT_MSG, it carries the Global RAN Node ID ConvertGnbIdToRanId parses from
+// that GnbId, whose gNB ID has no bit length: a length is compared only when both contexts have
+// one. Made by a message, it carries none, and is compared by the GnbId, which is how a restored
+// UE context finds its RAN (UnmarshalJSON) and how Dispatch tells the serving node from another. A
+// GnbId that cannot identify one node, empty or without a node ID after its PLMN, matches no
+// other context.
+func (ran *AmfRan) SameNodeAs(other *AmfRan) bool {
+	if ran == nil || other == nil {
+		return false
+	}
+	if ran == other {
+		return true
+	}
+	// Each read on its own: NG Setup can change either identity meanwhile, and holding both
+	// RANs' locks at once would take them in an order another comparison may reverse.
+	return ran.nodeIdentity().sameNodeAs(other.nodeIdentity())
+}
+
+// ranNodeIdentity is a RAN's identity -- its node ID type, Global RAN Node ID and GnbId -- as read
+// in one step under its ranStateMu.
+type ranNodeIdentity struct {
+	present int
+	id      *models.GlobalRanNodeId
+	gnbID   string
+}
+
+// nodeIdentity returns ran's identity, read under ranStateMu. NG Setup (SetRanId) and the SCTP
+// load balancer's INIT_MSG (SetRanIdFromGnbId) write it under that lock, on goroutines other than
+// the UE handlers comparing it, and an unlocked read could see it half written. The Global RAN
+// Node ID is replaced, never changed in place, so the pointer read is the identity. The caller
+// must not hold ranStateMu, nor a RanUe's listing lock, which a listing takes under ranStateMu.
+func (ran *AmfRan) nodeIdentity() ranNodeIdentity {
+	ran.ranStateMu.RLock()
+	defer ran.ranStateMu.RUnlock()
+
+	return ranNodeIdentity{present: ran.RanPresent, id: ran.RanId, gnbID: ran.GnbId}
+}
+
+// sameNodeAs is SameNodeAs on two identities read with nodeIdentity.
+func (a ranNodeIdentity) sameNodeAs(b ranNodeIdentity) bool {
+	if a.id == nil || b.id == nil {
+		return identifiesOneNode(a.gnbID) && a.gnbID == b.gnbID
+	}
+	if a.present != b.present {
+		return false
+	}
+	if value, ok := ranNodeIDValue(a.present, a.id); !ok || value == "" {
+		return false
+	}
+	if a.present == RanPresentGNbId {
+		aGnbID, bGnbID := a.id.GetGNbId(), b.id.GetGNbId()
+		aLength, bLength := aGnbID.GetBitLength(), bGnbID.GetBitLength()
+		// 0 is no length: TS 38.413 9.3.1.6 has 22 to 32 bits.
+		if aLength != 0 && bLength != 0 && aLength != bLength {
+			return false
+		}
+	}
+	return sameRanNodeID(a.present, a.id, b.id)
+}
+
+// GetGnbId returns the RAN's GnbId, read under ranStateMu, the lock it is written under, or "" for
+// no RAN. The caller must not hold ranStateMu, nor a RanUe's listing lock.
+func (ran *AmfRan) GetGnbId() string {
+	if ran == nil {
+		return ""
+	}
+	ran.ranStateMu.RLock()
+	defer ran.ranStateMu.RUnlock()
+
+	return ran.GnbId
+}
+
+// SetRanIdFromGnbId sets the RAN's GnbId to gnbId, and its Global RAN Node ID to the one
+// ConvertGnbIdToRanId parses from it, which it returns, under ranStateMu: the SCTP load balancer's
+// INIT_MSG names a RAN this way once it is in AmfRanPool, where other goroutines can read its
+// identity.
+func (ran *AmfRan) SetRanIdFromGnbId(gnbId string) *models.GlobalRanNodeId {
+	ran.ranStateMu.Lock()
+	defer ran.ranStateMu.Unlock()
+
+	ran.GnbId = gnbId
+	ran.RanId = ran.ConvertGnbIdToRanId(gnbId)
+	return ran.RanId
+}
+
+// AccessType returns the RAN's access type, read under the lock it is written under, or "" for no
+// RAN or a RAN whose access type is not known.
+func (ran *AmfRan) AccessType() models.AccessType {
+	if ran == nil {
+		return ""
+	}
+	ran.anTypeMu.RLock()
+	defer ran.anTypeMu.RUnlock()
+
+	return ran.AnType
+}
+
+// setAnType makes anType the RAN's access type.
+func (ran *AmfRan) setAnType(anType models.AccessType) {
+	ran.anTypeMu.Lock()
+	defer ran.anTypeMu.Unlock()
+
+	ran.AnType = anType
+}
+
+// LearnAnType makes anType this RAN's access type if it has none, and reports the access type the
+// RAN has afterwards. A RAN's access type is set by its NG Setup with this AMF instance
+// (SetRanId); with the SCTP load balancer, a node that ran NG Setup with another instance, or with
+// this one before it restarted, has none until a procedure shows it. A known access type is kept.
+func (ran *AmfRan) LearnAnType(anType models.AccessType) models.AccessType {
+	ran.anTypeMu.Lock()
+	defer ran.anTypeMu.Unlock()
+
+	if ran.AnType == "" {
+		ran.AnType = anType
+	}
+	return ran.AnType
+}
+
+// SetRanId sets the RAN's identity from the Global RAN Node ID of its NG Setup: its node ID type,
+// Global RAN Node ID, GnbId and access type. The caller holds ranStateMu (LockRanState), the lock
+// nodeIdentity reads the identity under; the GnbId is built first and written once, so that no
+// reader sees it half built.
 func (ran *AmfRan) SetRanId(ranNodeId *ngapType.GlobalRANNodeID) error {
 	ranId, err := ngapconv.RanIdToModels(*ranNodeId)
 	if err != nil {
 		return fmt.Errorf("set RanId failed: %w", err)
 	}
-	ran.RanPresent = ranNodeId.Present
-	ran.RanId = &ranId
 
 	// Setting RanId in String format with ":" separation of each field
+	gnbID := ran.GnbId
 	if ranId.PlmnId.GetMcc() != "" && ranId.PlmnId.GetMnc() != "" {
-		ran.GnbId = ranId.PlmnId.GetMcc() + ":" + ranId.PlmnId.GetMnc() + ":"
+		gnbID = ranId.PlmnId.GetMcc() + ":" + ranId.PlmnId.GetMnc() + ":"
 	}
+	anType := models.ACCESSTYPE__3_GPP_ACCESS
 	if ranNodeId.Present == ngapType.GlobalRANNodeIDPresentGlobalN3IWFID {
-		ran.AnType = models.ACCESSTYPE_NON_3_GPP_ACCESS
-		ran.GnbId += ranId.GetN3IwfId()
-	} else {
-		ran.AnType = models.ACCESSTYPE__3_GPP_ACCESS
-		if ranId.GNbId != nil {
-			ran.GnbId += ranId.GNbId.GNBValue
-		}
+		anType = models.ACCESSTYPE_NON_3_GPP_ACCESS
+		gnbID += ranId.GetN3IwfId()
+	} else if ranId.GNbId != nil {
+		gnbID += ranId.GNbId.GNBValue
 	}
-	ran.Log.Debugf("set RanId: %+v, GnbId: %s, AnType: %s", ran.RanId, ran.GnbId, ran.AnType)
+	ran.RanPresent = ranNodeId.Present
+	ran.RanId = &ranId
+	ran.GnbId = gnbID
+	ran.setAnType(anType)
+	ran.Log.Debugf("set RanId: %+v, GnbId: %s, AnType: %s", ran.RanId, gnbID, anType)
 	return nil
 }
 

@@ -59,9 +59,8 @@ func (s *Server) HandleMessage(srv sdcoreAmfServer.NgapService_HandleMessageServ
 				if ran, ok = amfSelf.AmfRanFindByGnbId(req.GnbId); !ok {
 					ran = amfSelf.NewAmfRanId(req.GnbId)
 					if req.GnbId != "" {
-						ran.GnbId = req.GnbId
-						ran.RanId = ran.ConvertGnbIdToRanId(ran.GnbId)
-						logger.GrpcLog.Debugf("RanID: %v for GnbId: %v", ran.RanID(), req.GnbId)
+						ranID := ran.SetRanIdFromGnbId(req.GnbId)
+						logger.GrpcLog.Debugf("RanID: %+v for GnbId: %v", ranID, req.GnbId)
 						rsp.GnbId = req.GnbId
 
 						// send nf(gnb) status notification

@@ -1,5 +1,4 @@
-// Copyright (c) 2026 Intel Corporation
-
+// Copyright (C) 2026 Intel Corporation
 // SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
 // Copyright 2019 free5GC.org
 // SPDX-License-Identifier: Apache-2.0
@@ -399,8 +398,8 @@ func BuildDownlinkNasTransport(ue *context.RanUe, nasPdu []byte,
 
 	// RAN Paging Priority (optional)
 	// Mobility Restriction List (optional)
-	if ue.Ran.AnType == models.ACCESSTYPE__3_GPP_ACCESS && mobilityRestrictionList != nil {
-		amfUe := ue.AmfUe
+	if ue.Ran.AccessType() == models.ACCESSTYPE__3_GPP_ACCESS && mobilityRestrictionList != nil {
+		amfUe := ue.GetAmfUe()
 		if amfUe == nil {
 			return nil, fmt.Errorf("amfUe is nil")
 		}
@@ -710,12 +709,13 @@ func BuildPDUSessionResourceSetupRequest(ue *context.RanUe, nasPdu []byte,
 
 	// ueAmbrUL & ueAmbrDL are set to the default value 1000000000 if the subscribed UE AMBR information is nil
 	var ueAmbrUL, ueAmbrDL int64
-	if ue.AmfUe == nil || ue.AmfUe.AccessAndMobilitySubscriptionData == nil || !ue.AmfUe.AccessAndMobilitySubscriptionData.HasSubscribedUeAmbr() {
+	amfUe := ue.GetAmfUe()
+	if amfUe == nil || amfUe.AccessAndMobilitySubscriptionData == nil || !amfUe.AccessAndMobilitySubscriptionData.HasSubscribedUeAmbr() {
 		ueAmbrUL, ueAmbrDL = 1000000000, 1000000000
 		logger.NgapLog.Warnf("subscribed UE AMBR is nil; using default AMBR values (%d UL, %d DL)", ueAmbrUL, ueAmbrDL)
 	} else {
-		ueAmbrUL = ngapConvert.UEAmbrToInt64(ue.AmfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetUplink())
-		ueAmbrDL = ngapConvert.UEAmbrToInt64(ue.AmfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetDownlink())
+		ueAmbrUL = ngapConvert.UEAmbrToInt64(amfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetUplink())
+		ueAmbrDL = ngapConvert.UEAmbrToInt64(amfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetDownlink())
 	}
 
 	ie.Value.UEAggregateMaximumBitRate.UEAggregateMaximumBitRateUL.Value = ueAmbrUL
@@ -1030,30 +1030,9 @@ func BuildInitialContextSetupRequest(
 	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.InitialContextSetupRequestIEsPresentUESecurityCapabilities
-	ie.Value.UESecurityCapabilities = new(ngapType.UESecurityCapabilities)
-
-	ueSecurityCapabilities := ie.Value.UESecurityCapabilities
-	nrEncryptionAlgorighm := []byte{0x00, 0x00}
-
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA1_128_5G() << 7
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA2_128_5G() << 6
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA3_128_5G() << 5
-	ueSecurityCapabilities.NRencryptionAlgorithms.Value = ngapConvert.ByteToBitString(nrEncryptionAlgorighm, 16)
-
-	nrIntegrityAlgorithm := []byte{0x00, 0x00}
-
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA1_128_5G() << 7
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA2_128_5G() << 6
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA3_128_5G() << 5
-
-	ueSecurityCapabilities.NRintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(nrIntegrityAlgorithm, 16)
-
-	// only support NR algorithms
-	eutraEncryptionAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAencryptionAlgorithms.Value = ngapConvert.ByteToBitString(eutraEncryptionAlgorithm, 16)
-
-	eutraIntegrityAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(eutraIntegrityAlgorithm, 16)
+	// TS 38.413 9.3.1.86: the stored capabilities, neither modified nor truncated.
+	ueSecurityCapabilities := amfUe.NgapUESecurityCapabilities()
+	ie.Value.UESecurityCapabilities = &ueSecurityCapabilities
 
 	initialContextSetupRequestIEs.List = append(initialContextSetupRequestIEs.List, ie)
 
@@ -1065,7 +1044,7 @@ func BuildInitialContextSetupRequest(
 	ie.Value.SecurityKey = new(ngapType.SecurityKey)
 
 	securityKey := ie.Value.SecurityKey
-	switch ranUe.Ran.AnType {
+	switch ranUe.Ran.AccessType() {
 	case models.ACCESSTYPE__3_GPP_ACCESS:
 		securityKey.Value = ngapConvert.ByteToBitString(amfUe.Kgnb, 256)
 	case models.ACCESSTYPE_NON_3_GPP_ACCESS:
@@ -1423,7 +1402,7 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 	sourceToTargetTransparentContainer ngapType.SourceToTargetTransparentContainer, nsci bool,
 ) ([]byte, error) {
 	amfSelf := context.AMF_Self()
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		return nil, fmt.Errorf("AmfUe is nil")
 	}
@@ -1495,28 +1474,9 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.HandoverRequestIEsPresentUESecurityCapabilities
-	ie.Value.UESecurityCapabilities = new(ngapType.UESecurityCapabilities)
-
-	ueSecurityCapabilities := ie.Value.UESecurityCapabilities
-
-	nrEncryptionAlgorighm := []byte{0x00, 0x00}
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA1_128_5G() << 7
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA2_128_5G() << 6
-	nrEncryptionAlgorighm[0] |= amfUe.UESecurityCapability.GetEA3_128_5G() << 5
-	ueSecurityCapabilities.NRencryptionAlgorithms.Value = ngapConvert.ByteToBitString(nrEncryptionAlgorighm, 16)
-
-	nrIntegrityAlgorithm := []byte{0x00, 0x00}
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA1_128_5G() << 7
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA2_128_5G() << 6
-	nrIntegrityAlgorithm[0] |= amfUe.UESecurityCapability.GetIA3_128_5G() << 5
-	ueSecurityCapabilities.NRintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(nrIntegrityAlgorithm, 16)
-
-	// only support NR algorithms
-	eutraEncryptionAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAencryptionAlgorithms.Value = ngapConvert.ByteToBitString(eutraEncryptionAlgorithm, 16)
-
-	eutraIntegrityAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(eutraIntegrityAlgorithm, 16)
+	// TS 38.413 9.3.1.86: the stored capabilities, neither modified nor truncated.
+	ueSecurityCapabilities := amfUe.NgapUESecurityCapabilities()
+	ie.Value.UESecurityCapabilities = &ueSecurityCapabilities
 
 	handoverRequestIEs.List = append(handoverRequestIEs.List, ie)
 
@@ -1528,8 +1488,8 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 	ie.Value.SecurityContext = new(ngapType.SecurityContext)
 
 	securityContext := ie.Value.SecurityContext
-	securityContext.NextHopChainingCount.Value = int64(ue.AmfUe.NCC)
-	securityContext.NextHopNH.Value = ngapConvert.HexToBitString(hex.EncodeToString(ue.AmfUe.NH), 256)
+	securityContext.NextHopChainingCount.Value = int64(amfUe.NCC)
+	securityContext.NextHopNH.Value = ngapConvert.HexToBitString(hex.EncodeToString(amfUe.NH), 256)
 
 	handoverRequestIEs.List = append(handoverRequestIEs.List, ie)
 
@@ -1546,7 +1506,7 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 	ie.Id.Value = ngapType.ProtocolIEIDAllowedNSSAI
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.HandoverRequestIEsPresentAllowedNSSAI
-	allowedNSSAI, err := buildAllowedNSSAIFromAllowedSnssai(amfUe.GetAllowedNssai(ue.Ran.AnType))
+	allowedNSSAI, err := buildAllowedNSSAIFromAllowedSnssai(amfUe.GetAllowedNssai(ue.Ran.AccessType()))
 	if err != nil {
 		return nil, err
 	}
@@ -1627,6 +1587,9 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 
 // pduSessionResourceSwitchedList: provided by AMF, and the transfer data is from SMF
 // pduSessionResourceReleasedList: provided by AMF, and the transfer data is from SMF
+// ueSecurityCapabilities: the UE Security Capabilities IE to include, or nil to leave it out. TS
+// 33.501 6.7.3.1 has the AMF send its stored capabilities only when the ones the target sent do
+// not match them; the target then selects its algorithms again.
 // newSecurityContextIndicator: if AMF has activated a new 5G NAS security context,
 // set it to true, otherwise set to false
 // coreNetworkAssistanceInformation: provided by AMF,
@@ -1638,11 +1601,19 @@ func BuildPathSwitchRequestAcknowledge(
 	ue *context.RanUe,
 	pduSessionResourceSwitchedList ngapType.PDUSessionResourceSwitchedList,
 	pduSessionResourceReleasedList ngapType.PDUSessionResourceReleasedListPSAck,
+	ueSecurityCapabilities *ngapType.UESecurityCapabilities,
+	nh []byte, ncc uint8,
 	newSecurityContextIndicator bool,
 	coreNetworkAssistanceInformation *ngapType.CoreNetworkAssistanceInformationForInactive,
 	rrcInactiveTransitionReportRequest *ngapType.RRCInactiveTransitionReportRequest,
 	criticalityDiagnostics *ngapType.CriticalityDiagnostics,
 ) ([]byte, error) {
+	// Read once: a release of the RanUe clears its AmfUe from another goroutine.
+	amfUe := ue.GetAmfUe()
+	if amfUe == nil {
+		return nil, fmt.Errorf("AmfUe is nil")
+	}
+
 	var pdu ngapType.NGAPPDU
 	pdu.Present = ngapType.NGAPPDUPresentSuccessfulOutcome
 	pdu.SuccessfulOutcome = new(ngapType.SuccessfulOutcome)
@@ -1682,33 +1653,15 @@ func BuildPathSwitchRequestAcknowledge(
 	pathSwitchRequestAckIEs.List = append(pathSwitchRequestAckIEs.List, ie)
 
 	// UE Security Capabilities (optional)
-	ie = ngapType.PathSwitchRequestAcknowledgeIEs{}
-	ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
-	ie.Criticality.Value = ngapType.CriticalityPresentReject
-	ie.Value.Present = ngapType.PathSwitchRequestAcknowledgeIEsPresentUESecurityCapabilities
-	ie.Value.UESecurityCapabilities = new(ngapType.UESecurityCapabilities)
+	if ueSecurityCapabilities != nil {
+		ie = ngapType.PathSwitchRequestAcknowledgeIEs{}
+		ie.Id.Value = ngapType.ProtocolIEIDUESecurityCapabilities
+		ie.Criticality.Value = ngapType.CriticalityPresentReject
+		ie.Value.Present = ngapType.PathSwitchRequestAcknowledgeIEsPresentUESecurityCapabilities
+		ie.Value.UESecurityCapabilities = ueSecurityCapabilities
 
-	ueSecurityCapabilities := ie.Value.UESecurityCapabilities
-	nrEncryptionAlgorighm := []byte{0x00, 0x00}
-	nrEncryptionAlgorighm[0] |= ue.AmfUe.UESecurityCapability.GetEA1_128_5G() << 7
-	nrEncryptionAlgorighm[0] |= ue.AmfUe.UESecurityCapability.GetEA2_128_5G() << 6
-	nrEncryptionAlgorighm[0] |= ue.AmfUe.UESecurityCapability.GetEA3_128_5G() << 5
-	ueSecurityCapabilities.NRencryptionAlgorithms.Value = ngapConvert.ByteToBitString(nrEncryptionAlgorighm, 16)
-
-	nrIntegrityAlgorithm := []byte{0x00, 0x00}
-	nrIntegrityAlgorithm[0] |= ue.AmfUe.UESecurityCapability.GetIA1_128_5G() << 7
-	nrIntegrityAlgorithm[0] |= ue.AmfUe.UESecurityCapability.GetIA2_128_5G() << 6
-	nrIntegrityAlgorithm[0] |= ue.AmfUe.UESecurityCapability.GetIA3_128_5G() << 5
-	ueSecurityCapabilities.NRintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(nrIntegrityAlgorithm, 16)
-
-	// only support NR algorithms
-	eutraEncryptionAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAencryptionAlgorithms.Value = ngapConvert.ByteToBitString(eutraEncryptionAlgorithm, 16)
-
-	eutraIntegrityAlgorithm := []byte{0x00, 0x00}
-	ueSecurityCapabilities.EUTRAintegrityProtectionAlgorithms.Value = ngapConvert.ByteToBitString(eutraIntegrityAlgorithm, 16)
-
-	pathSwitchRequestAckIEs.List = append(pathSwitchRequestAckIEs.List, ie)
+		pathSwitchRequestAckIEs.List = append(pathSwitchRequestAckIEs.List, ie)
+	}
 
 	// Security Context
 	ie = ngapType.PathSwitchRequestAcknowledgeIEs{}
@@ -1717,9 +1670,11 @@ func BuildPathSwitchRequestAcknowledge(
 	ie.Value.Present = ngapType.PathSwitchRequestAcknowledgeIEsPresentSecurityContext
 	ie.Value.SecurityContext = new(ngapType.SecurityContext)
 
+	// The {NH, NCC} pair given: the one that follows the UE's, which becomes the UE's only once the
+	// acknowledgement is sent (TS 33.501 6.9.2.3.2).
 	securityContext := ie.Value.SecurityContext
-	securityContext.NextHopChainingCount.Value = int64(ue.AmfUe.NCC)
-	securityContext.NextHopNH.Value = ngapConvert.HexToBitString(hex.EncodeToString(ue.AmfUe.NH), 256)
+	securityContext.NextHopChainingCount.Value = int64(ncc)
+	securityContext.NextHopNH.Value = ngapConvert.HexToBitString(hex.EncodeToString(nh), 256)
 
 	pathSwitchRequestAckIEs.List = append(pathSwitchRequestAckIEs.List, ie)
 
@@ -1757,7 +1712,11 @@ func BuildPathSwitchRequestAcknowledge(
 	ie.Id.Value = ngapType.ProtocolIEIDAllowedNSSAI
 	ie.Criticality.Value = ngapType.CriticalityPresentReject
 	ie.Value.Present = ngapType.PathSwitchRequestAcknowledgeIEsPresentAllowedNSSAI
-	allowedNSSAI, err := buildAllowedNSSAIFromAllowedSnssai(ue.GetAmfUe().GetAllowedNssai(ue.Ran.AnType))
+	// An Xn handover moves a UE over 3GPP access (TS 23.502 4.9.1.2), so the Allowed NSSAI is the
+	// one for 3GPP access. It is not looked up by the target RAN's access type: with the SCTP load
+	// balancer, a target that ran NG Setup with another AMF instance has none here.
+	allowedNSSAI, err := buildAllowedNSSAIFromAllowedSnssai(
+		amfUe.GetAllowedNssai(models.ACCESSTYPE__3_GPP_ACCESS))
 	if err != nil {
 		return nil, err
 	}

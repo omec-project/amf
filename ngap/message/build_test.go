@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Intel Corporation
+// Copyright (C) 2026 Intel Corporation
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
@@ -81,12 +81,26 @@ func TestBuildPathSwitchRequestAcknowledgeUsesUEAllowedNSSAI(t *testing.T) {
 		ue,
 		pduSessionResourceSwitchedList,
 		ngapType.PDUSessionResourceReleasedListPSAck{},
+		nil,
+		make([]byte, 32), 1,
 		false,
 		nil,
 		nil,
 		nil,
 	); err != nil {
 		t.Fatalf("expected path switch request acknowledge to use UE allowed NSSAI, got error: %v", err)
+	}
+}
+
+// A RanUe released while its path switch is acknowledged has no UE any more. Building the
+// acknowledgement for it fails rather than reading the security context of a UE it no longer has.
+func TestBuildPathSwitchRequestAcknowledgeForARanUeWithoutAUeFails(t *testing.T) {
+	ue := newRanUeForAllowedNSSAITest(models.ACCESSTYPE__3_GPP_ACCESS)
+	ue.DetachAmfUe()
+
+	if _, err := BuildPathSwitchRequestAcknowledge(ue, ngapType.PDUSessionResourceSwitchedList{},
+		ngapType.PDUSessionResourceReleasedListPSAck{}, nil, make([]byte, 32), 1, false, nil, nil, nil); err == nil {
+		t.Fatal("built a Path Switch Request Acknowledge for a RanUe without a UE")
 	}
 }
 

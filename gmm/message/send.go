@@ -126,7 +126,7 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 				cfg.MaxRetryTimes)
 			accessType := models.ACCESSTYPE__3_GPP_ACCESS
 			if ue.Ran != nil {
-				accessType = ue.Ran.AnType
+				accessType = ue.Ran.AccessType()
 			}
 			// Remove() deletes the whole UE; publish the Del first or a resolved-SUPI subscriber is
 			// left stale in Kafka (the Add published on SUPI resolution never gets a matching Del).

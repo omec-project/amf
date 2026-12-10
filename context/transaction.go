@@ -58,7 +58,7 @@ func (tx *EventChannel) Start(ctx context.Context) {
 			// removals run on this goroutine, and the rest run on an NGAP connection's
 			// reader, which must not stall behind one.
 			tx.admitMu.Lock()
-			if tx.AmfUe.isRemoved() {
+			if tx.AmfUe.IsRemoved() {
 				tx.admitMu.Unlock()
 				if request, isRequest := msg.(SbiMsg); isRequest {
 					request.Result <- ueRemovedResponse()
@@ -150,4 +150,22 @@ func (ue *AmfUe) DispatchSbiMsg(
 // handled: by then there is no context to act on.
 func ueRemovedResponse() SbiResponseMsg {
 	return SbiResponseMsg{ProblemDetails: utils.ProblemDetailsContextNotFound("UE context removed")}
+}
+
+// onEventChannelKey is the key of the value OnEventChannelOf adds to a context.
+type onEventChannelKey struct{}
+
+// OnEventChannelOf returns ctx marked as the context of a handler running on ue's event channel, so
+// that what it calls can tell it already runs serialized with ue's other work (RunsOnEventChannelOf).
+func OnEventChannelOf(ctx context.Context, ue *AmfUe) context.Context {
+	return context.WithValue(ctx, onEventChannelKey{}, ue)
+}
+
+// RunsOnEventChannelOf reports whether ctx is the context of a handler running on ue's event
+// channel (OnEventChannelOf). Work for ue that a handler not on it does has to be queued there, and
+// work for ue that one on it does must not be: queued behind the handler, it would run after
+// messages that came later, and a handler that waits for room in its own queue never gets it.
+func RunsOnEventChannelOf(ctx context.Context, ue *AmfUe) bool {
+	on, _ := ctx.Value(onEventChannelKey{}).(*AmfUe)
+	return ue != nil && on == ue
 }
