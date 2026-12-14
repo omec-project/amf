@@ -13,8 +13,8 @@ import (
 // Timer can be used for retransmission, it will manage retry times automatically
 type Timer struct {
 	ticker        *time.Ticker
-	expireTimes   int32 // accessed atomically
-	maxRetryTimes int32 // accessed atomically
+	expireTimes   atomic.Int32 // accessed atomically
+	maxRetryTimes atomic.Int32 // accessed atomically
 	done          chan bool
 }
 
@@ -27,8 +27,8 @@ func NewTimer(d time.Duration, maxRetryTimes int,
 	cancelFunc func(),
 ) *Timer {
 	t := &Timer{}
-	atomic.StoreInt32(&t.expireTimes, 0)
-	atomic.StoreInt32(&t.maxRetryTimes, int32(maxRetryTimes))
+	t.expireTimes.Store(0)
+	t.maxRetryTimes.Store(int32(maxRetryTimes))
 	t.done = make(chan bool, 1)
 	t.ticker = time.NewTicker(d)
 
@@ -40,7 +40,7 @@ func NewTimer(d time.Duration, maxRetryTimes int,
 			case <-t.done:
 				return
 			case <-ticker.C:
-				atomic.AddInt32(&t.expireTimes, 1)
+				t.expireTimes.Add(1)
 				if t.ExpireTimes() > t.MaxRetryTimes() {
 					cancelFunc()
 					return
@@ -56,12 +56,12 @@ func NewTimer(d time.Duration, maxRetryTimes int,
 
 // MaxRetryTimes return the max retry times of the timer
 func (t *Timer) MaxRetryTimes() int32 {
-	return atomic.LoadInt32(&t.maxRetryTimes)
+	return t.maxRetryTimes.Load()
 }
 
 // ExpireTimes return the current expire times of the timer
 func (t *Timer) ExpireTimes() int32 {
-	return atomic.LoadInt32(&t.expireTimes)
+	return t.expireTimes.Load()
 }
 
 // Stop turns off the timer, after Stop, no more timeout event will be triggered. User should call Stop() only once

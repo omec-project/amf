@@ -183,7 +183,7 @@ type AmfUe struct {
 	/* Security Context */
 	SecurityContextAvailable bool                         `json:"securityContextAvailable,omitempty"`
 	UESecurityCapability     nasType.UESecurityCapability `json:"ueSecurityCapability,omitempty"` // for security command
-	NgKsi                    models.NgKsi                 `json:"ngKsi,omitempty"`
+	NgKsi                    models.NgKsi                 `json:"ngKsi"`
 	MacFailed                bool                         `json:"macFailed,omitempty"` // set to true if the integrity check of current NAS message is failed
 	KnasInt                  [16]uint8                    `json:"knasInt,omitempty"`   // 16 byte
 	KnasEnc                  [16]uint8                    `json:"knasEnc,omitempty"`   // 16 byte

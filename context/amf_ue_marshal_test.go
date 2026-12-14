@@ -28,11 +28,7 @@ func TestStoringAContextWhileItsRanUeChanges(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for i := range rounds {
 			// What AttachRanUe and DetachRanUe do to the map, under the same lock.
 			ranUe := &RanUe{RanUeNgapId: int64(i), AmfUeNgapId: int64(i), Ran: ran}
@@ -45,20 +41,16 @@ func TestStoringAContextWhileItsRanUeChanges(t *testing.T) {
 			delete(ue.RanUe, models.ACCESSTYPE__3_GPP_ACCESS)
 			ue.Mutex.Unlock()
 		}
-	}()
+	})
 
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for range rounds {
 			if _, err := gojson.Marshal(ue); err != nil {
 				t.Errorf("marshalling a context must not fail: %v", err)
 				return
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 }

@@ -61,11 +61,7 @@ func TestConcurrentRestoresDoNotShareAMap(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for range 8 {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			for range restores {
 				ue := &AmfUe{}
 				ue.init()
@@ -75,7 +71,7 @@ func TestConcurrentRestoresDoNotShareAMap(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
