@@ -8,9 +8,11 @@ package consumer
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	amf_context "github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/factory"
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/Nudm_UECM"
@@ -35,6 +37,35 @@ func ensureRatType(ue *amf_context.AmfUe, accessType models.AccessType) models.R
 	return ratType
 }
 
+// imsVoPsIndication returns the "Homogeneous Support of IMS Voice over PS
+// Sessions" indication sent to the UDM in Nudm_UECM_Registration (TS 23.501
+// clause 5.16.3.3, TS 29.503 clause 6.2.6.3.4).
+//
+// The AMF evaluates IMS voice over PS support (TS 23.501 clauses 5.16.3.2 and
+// 5.16.3.2a) from a single AMF-wide setting, which it also signals to the UE in
+// the 5GS network feature support IE of the Registration Accept for both
+// access types (see gmm/message BuildRegistrationAccept). Support is therefore
+// the same in every TA served by this AMF, i.e. always homogeneous. When the
+// 5GS network feature support IE is disabled the AMF never indicates support
+// to the UE, so no TA supports IMS voice over PS (TS 23.501 clause 5.16.3.3,
+// NOTE).
+func imsVoPsIndication() models.ImsVoPs {
+	cfg := factory.AmfConfig.Configuration
+	if cfg != nil && cfg.Get5gsNwFeatSuppEnable() && cfg.Get5gsNwFeatSuppImsVoPS()&1 == 1 {
+		return models.IMSVOPS_HOMOGENEOUS_SUPPORT
+	}
+	return models.IMSVOPS_HOMOGENEOUS_NON_SUPPORT
+}
+
+// deregCallbackUri returns the URI on which this AMF receives the UDM's
+// Nudm_UECM_DeregistrationNotification for the UE (TS 29.503 clause 5.3.2.2.2,
+// TS 23.502 clause 4.2.2.2.2 step 14d). It is mandatory in both AMF registrations
+// (TS 29.503 clauses 6.2.6.2.2 and 6.2.6.2.3) and served by
+// httpcallback's DeregistrationNotify route.
+func deregCallbackUri(supi string) string {
+	return fmt.Sprintf("%s/namf-callback/v1/%s/deregistration-notify", amf_context.AMF_Self().GetSbiUri(), supi)
+}
+
 func UeCmRegistration(ctx context.Context, ue *amf_context.AmfUe, accessType models.AccessType, initialRegistrationInd bool) (
 	*models.ProblemDetails, error,
 ) {
@@ -57,7 +88,8 @@ func UeCmRegistration(ctx context.Context, ue *amf_context.AmfUe, accessType mod
 			RatType:       ratType,
 		}
 		registrationData.SetInitialRegistrationInd(initialRegistrationInd)
-		registrationData.SetImsVoPs(models.IMSVOPS_HOMOGENEOUS_NON_SUPPORT)
+		registrationData.SetDeregCallbackUri(deregCallbackUri(ue.GetSupi()))
+		registrationData.SetImsVoPs(imsVoPsIndication())
 		gppAccessCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 
@@ -103,6 +135,11 @@ func UeCmRegistration(ctx context.Context, ue *amf_context.AmfUe, accessType mod
 			Guami:         amfSelf.ServedGuamiList[0],
 			RatType:       ratType,
 		}
+		// imsVoPs is mandatory for non-3GPP access (TS 29.503 clause 6.2.6.2.3). The
+		// AMF indicates IMS voice over PS over non-3GPP access to the UE from the same
+		// setting (TS 23.501 clause 5.16.3.2a), so report the same homogeneous value.
+		registrationData.SetImsVoPs(imsVoPsIndication())
+		registrationData.SetDeregCallbackUri(deregCallbackUri(ue.GetSupi()))
 
 		non3gppAccessCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()

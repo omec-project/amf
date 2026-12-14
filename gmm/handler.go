@@ -2737,10 +2737,19 @@ func HandleRegistrationComplete(ctx ctxt.Context, ue *context.AmfUe, accessType 
 	// 	AMF provides the UE's ack with Nudm_SDM_Info (SOR not supportted in this stage)
 	// }
 
-	// TODO: if
-	//	1. AMF has evaluated the support of IMS Voice over PS Sessions (TS 23.501 5.16.3.2)
-	//	2. AMF determines that it needs to update the Homogeneous Support of IMS Voice over PS Sessions (TS 23.501 5.16.3.3)
-	// Then invoke Nudm_UECM_Update to send "Homogeneous Support of IMS Voice over PS Sessions" indication to udm
+	// No Nudm_UECM_Update of the "Homogeneous Support of IMS Voice over PS
+	// Sessions" indication is needed here (TS 23.502 clause 4.2.2.2.2, step 24).
+	// The AMF evaluates IMS voice over PS support (TS 23.501 clause 5.16.3.2) from
+	// a single AMF-wide configuration value that cannot change at runtime, and
+	// already sends the resulting homogeneous indication in Nudm_UECM_Registration
+	// (TS 23.501 clause 5.16.3.3; see consumer.UeCmRegistration), so the UDM never
+	// holds a different value.
+	// TODO: if IMS voice over PS support becomes per TA or per UE (e.g. using UE
+	// capabilities or the NG-RAN Voice Support Match Indicator, TS 23.501 clause
+	// 5.16.3.2), track the value sent to the UDM and invoke Nudm_UECM_Update when
+	// it changes. The same applies if the configured value changes across an AMF
+	// restart while UE contexts restored from the database keep their UDM
+	// registration.
 
 	if ue.RegistrationRequest.UplinkDataStatus == nil &&
 		ue.RegistrationRequest.GetFOR() == nasMessage.FollowOnRequestNoPending {
