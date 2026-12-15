@@ -83,18 +83,14 @@ func TestStoringAContextWhileEveryMapIsWritten(t *testing.T) {
 		}(write)
 	}
 
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for range rounds {
 			if _, err := gojson.Marshal(ue); err != nil {
 				t.Errorf("storing a context must not fail: %v", err)
 				return
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 }

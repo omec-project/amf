@@ -7,6 +7,7 @@ package context
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/openapi/v2/models"
@@ -49,10 +50,8 @@ func IsTaiEqual(servedTai models.Tai, targetTai models.Tai) bool {
 
 func TacInAreas(targetTac string, areas []models.Area) bool {
 	for _, area := range areas {
-		for _, tac := range area.Tacs {
-			if targetTac == tac {
-				return true
-			}
+		if slices.Contains(area.Tacs, targetTac) {
+			return true
 		}
 	}
 	return false

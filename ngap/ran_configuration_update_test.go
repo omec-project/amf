@@ -270,11 +270,7 @@ func TestARetiredTrackingAreaStaysRetiredUnderConcurrentPublishing(t *testing.T)
 	stop := make(chan struct{})
 
 	for range 4 {
-		publishing.Add(1)
-
-		go func() {
-			defer publishing.Done()
-
+		publishing.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -283,7 +279,7 @@ func TestARetiredTrackingAreaStaysRetiredUnderConcurrentPublishing(t *testing.T)
 					ran.SetRanStats(context.RanConnected)
 				}
 			}
-		}()
+		})
 	}
 
 	// The gNB now announces one tracking area where it announced 120.

@@ -23,11 +23,7 @@ func TestTheAssociationCanBeDroppedWhileReadersHoldIt(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for i := range rounds {
 			if i%2 == 0 {
 				ranUe.DetachAmfUe()
@@ -36,13 +32,9 @@ func TestTheAssociationCanBeDroppedWhileReadersHoldIt(t *testing.T) {
 
 			ranUe.SetAmfUe(amfUe)
 		}
-	}()
+	})
 
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for range rounds {
 			// The shape every reader must use: read the association once, then work
 			// from that pointer, so a release cannot turn it nil mid-procedure.
@@ -50,7 +42,7 @@ func TestTheAssociationCanBeDroppedWhileReadersHoldIt(t *testing.T) {
 				_ = held.Supi
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 }
