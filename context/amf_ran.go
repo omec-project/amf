@@ -267,14 +267,6 @@ func (a ranNodeIdentity) sameNodeAs(b ranNodeIdentity) bool {
 	if value, ok := ranNodeIDValue(a.present, a.id); !ok || value == "" {
 		return false
 	}
-	if a.present == RanPresentGNbId {
-		aGnbID, bGnbID := a.id.GetGNbId(), b.id.GetGNbId()
-		aLength, bLength := aGnbID.GetBitLength(), bGnbID.GetBitLength()
-		// 0 is no length: TS 38.413 9.3.1.6 has 22 to 32 bits.
-		if aLength != 0 && bLength != 0 && aLength != bLength {
-			return false
-		}
-	}
 	return sameRanNodeID(a.present, a.id, b.id)
 }
 
