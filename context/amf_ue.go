@@ -108,7 +108,7 @@ type AmfUe struct {
 	TargetAmfProfile *models.NFProfileDiscovery `json:"targetAmfProfile,omitempty"`
 	TargetAmfUri     string                     `json:"targetAmfUri,omitempty"`
 	/* Ue Identity*/
-	PlmnId              models.PlmnId `json:"plmnId,omitempty"`
+	PlmnId              models.PlmnId `json:"plmnId"`
 	Suci                string        `json:"suci,omitempty"`
 	Supi                string        `json:"supi,omitempty"`
 	UnauthenticatedSupi bool          `json:"unauthenticatedSupi,omitempty"`
@@ -122,10 +122,10 @@ type AmfUe struct {
 	EventSubscriptionsInfo map[string]*AmfUeEventSubscription `json:"eventSubscriptionInfo,omitempty"`
 	/* User Location*/
 	RatType                  models.RatType      `json:"ratType,omitempty"`
-	Location                 models.UserLocation `json:"location,omitempty"`
-	Tai                      models.Tai          `json:"tai,omitempty"`
+	Location                 models.UserLocation `json:"location"`
+	Tai                      models.Tai          `json:"tai"`
 	LocationChanged          bool                `json:"locationChanged,omitempty"`
-	LastVisitedRegisteredTai models.Tai          `json:"lastVisitedRegisteredTai,omitempty"`
+	LastVisitedRegisteredTai models.Tai          `json:"lastVisitedRegisteredTai"`
 	TimeZone                 string              `json:"timezone,omitempty"`
 	/* context about udm */
 	UdmId                             string                                    `json:"udmId,omitempty"`
@@ -133,7 +133,7 @@ type AmfUe struct {
 	NudmSDMUri                        string                                    `json:"nudmSDMUri,omitempty"`
 	SubscriptionDataValid             bool                                      `json:"subscriptionDataValid,omitempty"`
 	Reachability                      models.UeReachability                     `json:"reachability,omitempty"`
-	SubscribedData                    models.AccessAndMobilitySubscriptionData  `json:"subscribedData,omitempty"`
+	SubscribedData                    models.AccessAndMobilitySubscriptionData  `json:"subscribedData"`
 	SmfSelectionData                  *models.SmfSelectionSubscriptionData      `json:"smfSelectionData,omitempty"`
 	UeContextInSmfData                *models.UeContextInSmfData                `json:"ueContextInSmfData,omitempty"`
 	TraceData                         *models.TraceData                         `json:"traceData,omitempty"`
@@ -165,7 +165,7 @@ type AmfUe struct {
 	N1N2Message                     *N1N2Message             `json:"-"`
 	N1N2MessageSubscribeIDGenerator *idgenerator.IDGenerator `json:"n1n2MessageSubscribeIDGenerator,omitempty"`
 	// map[int64]models.UeN1N2InfoSubscriptionCreateData; use n1n2MessageSubscriptionID as key
-	N1N2MessageSubscription sync.Map `json:"n1n2MessageSubscription,omitempty"`
+	N1N2MessageSubscription sync.Map `json:"n1n2MessageSubscription"`
 	/* Pdu Sesseion context */
 	SmContextList sync.Map `json:"-"` // map[int32]*SmContext, pdu session id as key
 	/* Related Context*/
@@ -174,15 +174,15 @@ type AmfUe struct {
 	/* other */
 	OnGoing                       map[models.AccessType]*OnGoingProcedureWithPrio `json:"onGoing,omitempty"`
 	UeRadioCapability             string                                          `json:"ueRadioCapability,omitempty"` // OCTET string
-	Capability5GMM                nasType.Capability5GMM                          `json:"capability5GMM,omitempty"`
-	ConfigurationUpdateIndication nasType.ConfigurationUpdateIndication           `json:"configurationUpdateIndication,omitempty"`
+	Capability5GMM                nasType.Capability5GMM                          `json:"capability5GMM"`
+	ConfigurationUpdateIndication nasType.ConfigurationUpdateIndication           `json:"configurationUpdateIndication"`
 	/* context related to Paging */
 	UeRadioCapabilityForPaging                 *UERadioCapabilityForPaging                 `json:"ueRadioCapabilityForPaging,omitempty"`
 	InfoOnRecommendedCellsAndRanNodesForPaging *InfoOnRecommendedCellsAndRanNodesForPaging `json:"infoOnRecommendedCellsAndRanNodesForPaging,omitempty"`
 	UESpecificDRX                              uint8                                       `json:"ueSpecificDRX,omitempty"`
 	/* Security Context */
 	SecurityContextAvailable bool                         `json:"securityContextAvailable,omitempty"`
-	UESecurityCapability     nasType.UESecurityCapability `json:"ueSecurityCapability,omitempty"` // for security command
+	UESecurityCapability     nasType.UESecurityCapability `json:"ueSecurityCapability"` // for security command
 	NgKsi                    models.NgKsi                 `json:"ngKsi"`
 	MacFailed                bool                         `json:"macFailed,omitempty"` // set to true if the integrity check of current NAS message is failed
 	KnasInt                  [16]uint8                    `json:"knasInt,omitempty"`   // 16 byte
