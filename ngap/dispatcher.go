@@ -202,7 +202,7 @@ func Dispatch(conn net.Conn, msg []byte) {
 			amfUe.TxLog.Infof("UE has no serving RAN; message from RAN gNB id:%s", gnbID)
 		case servingRan.GetGnbId() == gnbID:
 			amfUe.TxLog.Infoln("gnbid match")
-			servingRan.Conn = conn
+			adoptConnIfNotLive(servingRan, ran, conn)
 		default:
 			amfUe.TxLog.Infoln("gnbid differ")
 			amfUe.TxLog.Infof("In case of Xn handover source RAN gNB id:%s, target RAN gNB id:%s",
@@ -214,6 +214,24 @@ func Dispatch(conn net.Conn, msg []byte) {
 	} else {
 		go DispatchNgapMsg(ctx, ran, pdu, nil)
 	}
+}
+
+// adoptConnIfNotLive gives servingRan, the RAN a UE is on, the connection conn of sender, a RAN
+// with the same GnbId, unless servingRan is the live RAN of a connection of its own. The copy of a
+// RAN that a UE context restored from the datastore holds has no connection, or keeps one that has
+// since closed, and the UE is unreachable until it takes the one its node uses now. A live RAN
+// keeps its own: the GnbId is only what the sender claimed at NG Setup, and replacing the
+// connection would send the downlink of every UE on servingRan to the sender.
+func adoptConnIfNotLive(servingRan, sender *context.AmfRan, conn net.Conn) {
+	if servingRan == sender {
+		return
+	}
+	if live, ok := context.AMF_Self().AmfRanFindByConn(servingRan.Conn); ok && live == servingRan {
+		sender.Log.Warnf("message for a UE served by another live NG connection with the same RAN gNB id:%s; "+
+			"that connection is kept", servingRan.GetGnbId())
+		return
+	}
+	servingRan.Conn = conn
 }
 
 // NgapMsgHandler handles, on ue's event channel, an NGAP message Dispatch or DispatchLb queued

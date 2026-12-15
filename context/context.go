@@ -518,7 +518,9 @@ func ranNodeIDValue(present int, id *models.GlobalRanNodeId) (string, bool) {
 
 // sameRanNodeID reports whether a and b carry the same PLMN and the same node ID of the type
 // present. A Global RAN Node ID is the PLMN plus the node ID (TS 38.413 9.3.1.5), and node IDs
-// are only unique within a PLMN.
+// are only unique within a PLMN. A gNB ID is a bit string of 22 to 32 bits (TS 38.413 9.3.1.6), so
+// two of different lengths differ even when their hexadecimal values do not; the lengths are
+// compared only when both are known, since a gNB ID parsed from a GnbId has none.
 func sameRanNodeID(present int, a, b *models.GlobalRanNodeId) bool {
 	aPlmn, bPlmn := a.GetPlmnId(), b.GetPlmnId()
 	if aPlmn.GetMcc() != bPlmn.GetMcc() || aPlmn.GetMnc() != bPlmn.GetMnc() {
@@ -526,6 +528,14 @@ func sameRanNodeID(present int, a, b *models.GlobalRanNodeId) bool {
 	}
 	aValue, aOk := ranNodeIDValue(present, a)
 	bValue, bOk := ranNodeIDValue(present, b)
+	if aOk && bOk && present == RanPresentGNbId {
+		aGnbID, bGnbID := a.GetGNbId(), b.GetGNbId()
+		// 0 is no length.
+		if aLength, bLength := aGnbID.GetBitLength(), bGnbID.GetBitLength(); aLength != 0 && bLength != 0 &&
+			aLength != bLength {
+			return false
+		}
+	}
 	return aOk && bOk && aValue == bValue
 }
 
