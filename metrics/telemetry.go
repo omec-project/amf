@@ -36,6 +36,12 @@ type AmfStats struct {
 
 var amfStats *AmfStats
 
+// mux serves the metrics port: /metrics and /healthz, and nothing else. It is not
+// http.DefaultServeMux because the AMF imports net/http/pprof, which registers /debug/pprof/
+// there, and the profiles it serves describe the element's internal activity to anyone who
+// can reach the metrics port. Profiling is served on debugProfilePort, when one is configured.
+var mux = http.NewServeMux()
+
 func initAmfStats() *AmfStats {
 	return &AmfStats{
 		ngapMsg: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -121,6 +127,8 @@ func (ps *AmfStats) register() error {
 }
 
 func init() {
+	mux.Handle("/metrics", promhttp.Handler())
+
 	amfStats = initAmfStats()
 
 	if err := amfStats.register(); err != nil {
@@ -151,13 +159,18 @@ func HealthHandler(check func() (bool, string)) http.Handler {
 // RegisterHealth publishes the liveness endpoint on the same mux and port as /metrics, so
 // no new listener is involved.
 func RegisterHealth(check func() (bool, string)) {
-	http.Handle("/healthz", HealthHandler(check))
+	mux.Handle("/healthz", HealthHandler(check))
+}
+
+// metricsServer is the server InitMetrics runs on the metrics port. Its handler is mux, not
+// http.DefaultServeMux, on which net/http/pprof registers the profiles.
+func metricsServer() *http.Server {
+	return &http.Server{Addr: ":9089", Handler: mux}
 }
 
 // InitMetrics initialises AMF stats
 func InitMetrics() {
-	http.Handle("/metrics", promhttp.Handler())
-	if err := http.ListenAndServe(":9089", nil); err != nil {
+	if err := metricsServer().ListenAndServe(); err != nil {
 		logger.InitLog.Errorf("could not open metrics port: %v", err)
 	}
 }
