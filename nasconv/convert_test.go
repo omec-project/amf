@@ -27,7 +27,10 @@ func TestRequestedNssaiToModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RequestedNssaiToModels() error = %v", err)
 	}
-	if len(got) != 1 || got[0].ServingSnssai.GetSst() != 1 || got[0].ServingSnssai.GetSd() != "010203" {
+	if len(got) != 1 {
+		t.Fatalf("RequestedNssaiToModels() = %#v", got)
+	}
+	if serving := got[0].GetServingSnssai(); serving.GetSst() != 1 || serving.GetSd() != "010203" {
 		t.Fatalf("RequestedNssaiToModels() = %#v", got)
 	}
 }

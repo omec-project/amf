@@ -97,8 +97,8 @@ func SDMGetAmData(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *m
 	}
 	if localErr == nil {
 		ue.AccessAndMobilitySubscriptionData = data
-		if len(data.Gpsis) > 0 {
-			ue.SetGpsi(data.Gpsis[0]) // TODO: select GPSI
+		if gpsis := data.GetGpsis(); len(gpsis) > 0 {
+			ue.SetGpsi(gpsis[0]) // TODO: select GPSI
 		} else {
 			ue.SetGpsi("") // No GPSI associated with the UE, so clearing GPSI to avoid stale values
 		}
@@ -323,25 +323,25 @@ func SDMGetSliceSelectionSubscriptionData(ctx context.Context, ue *amf_context.A
 	}
 
 	if localErr == nil {
-		for _, defaultSnssai := range nssai.DefaultSingleNssais {
-			subscribedSnssai := models.SubscribedSnssai{
-				SubscribedSnssai: models.Snssai{
-					Sst: defaultSnssai.GetSst(),
-					Sd:  defaultSnssai.Sd,
-				},
-			}
+		for _, defaultSnssai := range nssai.GetDefaultSingleNssais() {
+			// A literal keeps Sd absent when the UDM sent none.
+			sd, _ := defaultSnssai.GetSdOk()
+			subscribedSnssai := models.NewSubscribedSnssai(models.Snssai{
+				Sst: defaultSnssai.GetSst(),
+				Sd:  sd,
+			})
 			subscribedSnssai.SetDefaultIndication(true)
-			ue.SubscribedNssai = append(ue.SubscribedNssai, subscribedSnssai)
+			ue.SubscribedNssai = append(ue.SubscribedNssai, *subscribedSnssai)
 		}
-		for _, snssai := range nssai.SingleNssais {
-			subscribedSnssai := models.SubscribedSnssai{
-				SubscribedSnssai: models.Snssai{
-					Sst: snssai.GetSst(),
-					Sd:  snssai.Sd,
-				},
-			}
+		for _, snssai := range nssai.GetSingleNssais() {
+			// A literal keeps Sd absent when the UDM sent none.
+			sd, _ := snssai.GetSdOk()
+			subscribedSnssai := models.NewSubscribedSnssai(models.Snssai{
+				Sst: snssai.GetSst(),
+				Sd:  sd,
+			})
 			subscribedSnssai.SetDefaultIndication(false)
-			ue.SubscribedNssai = append(ue.SubscribedNssai, subscribedSnssai)
+			ue.SubscribedNssai = append(ue.SubscribedNssai, *subscribedSnssai)
 		}
 	} else if httpResp != nil {
 		problem, ok := openapi.ErrorModel[models.ProblemDetails](localErr)

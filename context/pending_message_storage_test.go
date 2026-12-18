@@ -110,8 +110,9 @@ func TestStoringDoesNotDestroyThePendingMessage(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 
-	container := ue.N1N2Message.Request.JsonData.N2InfoContainer
-	if container == nil {
+	reqData, _ := ue.N1N2Message.Request.GetJsonDataOk()
+	container, ok := reqData.GetN2InfoContainerOk()
+	if !ok {
 		t.Fatal("the live pending message lost its N2 container while being stored")
 	}
 
@@ -133,11 +134,12 @@ func TestSerialisablePendingMessageOmitsContainersWithNoClass(t *testing.T) {
 		t.Fatal("serialisablePendingMessage returned nil for a non-nil message")
 	}
 
-	if stored.Request.JsonData.N1MessageContainer != nil {
+	storedData, _ := stored.Request.GetJsonDataOk()
+	if storedData.HasN1MessageContainer() {
 		t.Error("an N1 container with no class must be omitted, not stored empty")
 	}
 
-	if stored.Request.JsonData.N2InfoContainer == nil {
+	if !storedData.HasN2InfoContainer() {
 		t.Error("an N2 container with a class must be kept")
 	}
 }

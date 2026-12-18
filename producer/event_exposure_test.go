@@ -55,7 +55,7 @@ func newEventListPatchRequest(op, path string, value *models.AmfEvent) models.Mo
 func eventTypesOf(events []models.AmfEvent) []models.AmfEventType {
 	types := make([]models.AmfEventType, len(events))
 	for i, event := range events {
-		types[i] = event.Type
+		types[i] = event.GetType()
 	}
 	return types
 }
@@ -105,7 +105,8 @@ func TestModifyAMFEventSubscriptionProcedureAddInsertsAtRequestedIndex(t *testin
 			if problemDetails != nil {
 				t.Fatalf("expected success, got problem details: %+v", problemDetails)
 			}
-			got := eventTypesOf(updated.Subscription.GetEventList())
+			updatedSubscription, _ := updated.GetSubscriptionOk()
+			got := eventTypesOf(updatedSubscription.GetEventList())
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("event list = %v, want %v", got, tc.want)
 			}
@@ -128,7 +129,8 @@ func TestModifyAMFEventSubscriptionProcedureAddAppendsWithDashPath(t *testing.T)
 	want := []models.AmfEventType{
 		models.AMFEVENTTYPE_TIMEZONE_REPORT, models.AMFEVENTTYPE_ACCESS_TYPE_REPORT, models.AMFEVENTTYPE_LOCATION_REPORT,
 	}
-	got := eventTypesOf(updated.Subscription.GetEventList())
+	updatedSubscription, _ := updated.GetSubscriptionOk()
+	got := eventTypesOf(updatedSubscription.GetEventList())
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("event list = %v, want %v", got, want)
 	}
@@ -229,7 +231,7 @@ func TestNewAmfEventReportHandlesContinuousModeWithoutOptionalLimits(t *testing.
 		testNotifyCorrelationID,
 		testNfID,
 	)
-	extSubscription.Options = mode
+	extSubscription.SetOptions(*mode)
 	ue.EventSubscriptionsInfo[subscriptionID] = &context.AmfUeEventSubscription{
 		Timestamp:         time.Now().UTC(),
 		EventSubscription: extSubscription,
@@ -239,13 +241,14 @@ func TestNewAmfEventReportHandlesContinuousModeWithoutOptionalLimits(t *testing.
 	if !ok {
 		t.Fatal("expected report to be generated")
 	}
-	if !report.State.GetActive() {
+	reportState, _ := report.GetStateOk()
+	if !reportState.GetActive() {
 		t.Fatal("expected continuous subscription without limits to stay active")
 	}
-	if report.State.HasRemainDuration() {
+	if reportState.HasRemainDuration() {
 		t.Fatal("expected remainDuration to be omitted when expiry is not set")
 	}
-	if report.State.HasRemainReports() {
+	if reportState.HasRemainReports() {
 		t.Fatal("expected remainReports to be omitted when maxReports is not set")
 	}
 }
@@ -301,7 +304,7 @@ func TestAUeSubscriptionKeepsItsOwnEventList(t *testing.T) {
 		t.Fatalf("patching the subscription: %v", patchProblem)
 	}
 
-	if got := ueSubscription.EventSubscription.EventList[0].Type; got != models.AMFEVENTTYPE_LOCATION_REPORT {
+	if got := ueSubscription.EventSubscription.GetEventList()[0].GetType(); got != models.AMFEVENTTYPE_LOCATION_REPORT {
 		t.Errorf("the UE's first event became %v, want the %v it was created with: the UE and the subscription share one array",
 			got, models.AMFEVENTTYPE_LOCATION_REPORT)
 	}
@@ -341,8 +344,8 @@ func TestModifyAMFEventSubscriptionProcedureExpiryReachesReports(t *testing.T) {
 	subscriptionID := created.GetSubscriptionId()
 	t.Cleanup(func() { amfSelf.DeleteEventSubscription(subscriptionID) })
 
-	if report, ok := NewAmfEventReport(ue, models.AMFEVENTTYPE_LOCATION_REPORT, subscriptionID); !ok || !report.State.GetActive() {
-		t.Fatalf("a report raised before the expiry passes should be active (ok=%v, active=%v)", ok, report.State.GetActive())
+	if report, ok := NewAmfEventReport(ue, models.AMFEVENTTYPE_LOCATION_REPORT, subscriptionID); !ok || !isEventReportActive(&report) {
+		t.Fatalf("a report raised before the expiry passes should be active (ok=%v, active=%v)", ok, isEventReportActive(&report))
 	}
 
 	past := time.Now().Add(-time.Hour)
@@ -353,7 +356,8 @@ func TestModifyAMFEventSubscriptionProcedureExpiryReachesReports(t *testing.T) {
 		t.Fatalf("patching the expiry: %v", patchProblem)
 	}
 	// The response must echo the modified expiry so the consumer can confirm the change took effect.
-	if got, ok := updated.Subscription.GetOptionsOk(); !ok || got.Expiry == nil || !got.Expiry.Equal(past) {
+	updatedSubscription, _ := updated.GetSubscriptionOk()
+	if got, ok := updatedSubscription.GetOptionsOk(); !ok || !got.HasExpiry() || !got.GetExpiry().Equal(past) {
 		t.Errorf("modify response options = %+v, want expiry %v", got, past)
 	}
 
@@ -361,7 +365,7 @@ func TestModifyAMFEventSubscriptionProcedureExpiryReachesReports(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a report to be generated after the expiry patch")
 	}
-	if report.State.GetActive() {
+	if isEventReportActive(&report) {
 		t.Error("a report raised after the expiry is shortened to the past must be inactive: the modified expiry did not reach the UE's subscription")
 	}
 }
@@ -380,7 +384,8 @@ func TestModifyAMFEventSubscriptionProcedureResponseSnapshotIsIndependent(t *tes
 	if problem != nil {
 		t.Fatalf("first patch: %v", problem)
 	}
-	before := resp1.Subscription.GetEventList()[0].Type
+	resp1Subscription, _ := resp1.GetSubscriptionOk()
+	before := resp1Subscription.GetEventList()[0].GetType()
 
 	replacement := models.AmfEvent{Type: models.AMFEVENTTYPE_SUBSCRIPTION_ID_CHANGE}
 	if _, problem := ModifyAMFEventSubscriptionProcedure(subscriptionID,
@@ -388,7 +393,7 @@ func TestModifyAMFEventSubscriptionProcedureResponseSnapshotIsIndependent(t *tes
 		t.Fatalf("second patch: %v", problem)
 	}
 
-	if after := resp1.Subscription.GetEventList()[0].Type; after != before {
+	if after := resp1Subscription.GetEventList()[0].GetType(); after != before {
 		t.Errorf("first response's event[0] changed from %v to %v after a later modify: the response shares the subscription's event list",
 			before, after)
 	}
@@ -532,7 +537,8 @@ func TestModifyAMFEventSubscriptionProcedureOptionPatchItemCount(t *testing.T) {
 		if problem != nil {
 			t.Fatalf("patching: %+v", problem)
 		}
-		if opts, ok := updated.Subscription.GetOptionsOk(); !ok || opts.Expiry == nil || !opts.Expiry.Equal(last) {
+		updatedSubscription, _ := updated.GetSubscriptionOk()
+		if opts, ok := updatedSubscription.GetOptionsOk(); !ok || !opts.HasExpiry() || !opts.GetExpiry().Equal(last) {
 			t.Errorf("expiry = %+v, want the last operation's %v", opts, last)
 		}
 	})
@@ -570,7 +576,7 @@ func TestCreateAMFEventSubscriptionProcedureMaxReportsNotAliasedToCounter(t *tes
 	maxReports := int32(5)
 	mode := models.NewAmfEventMode(models.AMFEVENTTRIGGER_CONTINUOUS)
 	mode.SetExpiry(time.Now().Add(time.Hour))
-	mode.MaxReports = &maxReports
+	mode.SetMaxReports(maxReports)
 	created, problem := CreateAMFEventSubscriptionProcedure(models.AmfCreateEventSubscription{
 		Subscription: models.AmfEventSubscription{
 			Supi:                &supi,
@@ -595,7 +601,7 @@ func TestCreateAMFEventSubscriptionProcedureMaxReportsNotAliasedToCounter(t *tes
 		t.Fatal("the UE did not retain a continuous subscription with a counter")
 	}
 	opts, ok := stored.EventSubscription.GetOptionsOk()
-	if !ok || opts.MaxReports == nil {
+	if !ok || !opts.HasMaxReports() {
 		t.Fatal("the stored subscription lost its MaxReports")
 	}
 	subReports(ue, id)
@@ -641,7 +647,8 @@ func TestCreateAMFEventSubscriptionProcedureResponseSnapshotIsIndependent(t *tes
 		ue.DeleteEventSubscription(id)
 	})
 
-	before := created.Subscription.GetEventList()[0].Type
+	createdSubscription, _ := created.GetSubscriptionOk()
+	before := createdSubscription.GetEventList()[0].GetType()
 
 	// A later modify patches the published subscription's event list in place.
 	replacement := models.AmfEvent{Type: models.AMFEVENTTYPE_SUBSCRIPTION_ID_CHANGE}
@@ -650,7 +657,7 @@ func TestCreateAMFEventSubscriptionProcedureResponseSnapshotIsIndependent(t *tes
 		t.Fatalf("patch: %+v", p)
 	}
 
-	if after := created.Subscription.GetEventList()[0].Type; after != before {
+	if after := createdSubscription.GetEventList()[0].GetType(); after != before {
 		t.Errorf("create response event[0] changed from %v to %v after a later modify: the response shares the subscription's event list",
 			before, after)
 	}
@@ -907,7 +914,8 @@ func TestModifyAMFEventSubscriptionProcedureConcurrentPatchesAreRaceFree(t *test
 				return
 			}
 			// Read the response's nested options: without the snapshot this races the next modify.
-			if opts, ok := updated.Subscription.GetOptionsOk(); ok {
+			updatedSubscription, _ := updated.GetSubscriptionOk()
+			if opts, ok := updatedSubscription.GetOptionsOk(); ok {
 				_ = opts.GetExpiry()
 			}
 		}(i)

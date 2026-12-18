@@ -90,9 +90,10 @@ func HandleN1N2MessageTransferRequest(request *httpwrapper.Request) *httpwrapper
 	if problemDetails != nil {
 		return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 	} else if transferErr != nil {
-		return httpwrapper.NewResponse(int(transferErr.Error.GetStatus()), nil, transferErr)
+		transferProblem, _ := transferErr.GetErrorOk()
+		return httpwrapper.NewResponse(int(transferProblem.GetStatus()), nil, transferErr)
 	} else if n1n2MessageTransferRspData != nil {
-		switch n1n2MessageTransferRspData.Cause {
+		switch n1n2MessageTransferRspData.GetCause() {
 		case models.N1N2MESSAGETRANSFERCAUSE_N1_MSG_NOT_TRANSFERRED:
 			fallthrough
 		case models.N1N2MESSAGETRANSFERCAUSE_N1_N2_TRANSFER_INITIATED:
@@ -124,7 +125,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	transferErr *models.N1N2MessageTransferError,
 ) {
 	var (
-		requestData = n1n2MessageTransferRequest.JsonData
+		requestData, _ = n1n2MessageTransferRequest.GetJsonDataOk()
 
 		ue        *context.AmfUe
 		ok        bool
@@ -140,8 +141,11 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 		return nil, "", problemDetails, nil
 	}
 
+	n2InfoContainer, hasN2InfoContainer := requestData.GetN2InfoContainerOk()
+	n1MessageContainer, hasN1MessageContainer := requestData.GetN1MessageContainerOk()
+
 	var n2Info []byte
-	if requestData.N2InfoContainer != nil {
+	if hasN2InfoContainer {
 		if binaryDataN2Information := n1n2MessageTransferRequest.GetBinaryDataN2Information(); binaryDataN2Information != nil {
 			binaryN2Info, err := util.ReadAndCleanupBinaryTempFile(binaryDataN2Information)
 			if err != nil {
@@ -154,7 +158,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	}
 
 	var n1Msg []byte
-	if requestData.N1MessageContainer != nil {
+	if hasN1MessageContainer {
 		if binaryDataN1Message := n1n2MessageTransferRequest.GetBinaryDataN1Message(); binaryDataN1Message != nil {
 			binaryN1Msg, err := util.ReadAndCleanupBinaryTempFile(binaryDataN1Message)
 			if err != nil {
@@ -168,15 +172,15 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 
 	ue.ProducerLog.Debugf(
 		"decoded N1N2 transfer request: hasN1Container=%t hasN2Container=%t n1Len=%d n2Len=%d pduSessionId=%d",
-		requestData.N1MessageContainer != nil,
-		requestData.N2InfoContainer != nil,
+		hasN1MessageContainer,
+		hasN2InfoContainer,
 		len(n1Msg),
 		len(n2Info),
 		requestData.GetPduSessionId(),
 	)
 
-	if requestData.N1MessageContainer != nil {
-		switch requestData.N1MessageContainer.GetN1MessageClass() {
+	if hasN1MessageContainer {
+		switch n1MessageContainer.GetN1MessageClass() {
 		case models.N1MESSAGECLASS_SM:
 			ue.ProducerLog.Debugf("receive N1 SM Message (PDU Session ID: %d)", requestData.GetPduSessionId())
 			n1MsgType = nasMessage.PayloadContainerTypeN1SMInfo
@@ -196,8 +200,8 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 		}
 	}
 
-	if requestData.N2InfoContainer != nil {
-		switch requestData.N2InfoContainer.GetN2InformationClass() {
+	if hasN2InfoContainer {
+		switch n2InfoContainer.GetN2InformationClass() {
 		case models.N2INFORMATIONCLASS_SM:
 			ue.ProducerLog.Debugf("receive N2 SM Message (PDU Session ID: %d)", requestData.GetPduSessionId())
 			if smContext == nil {
@@ -209,7 +213,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 				}
 			}
 		default:
-			ue.ProducerLog.Warnf("N2 Information type [%s] is not supported", requestData.N2InfoContainer.GetN2InformationClass())
+			ue.ProducerLog.Warnf("N2 Information type [%s] is not supported", n2InfoContainer.GetN2InformationClass())
 			problemDetails = utils.ProblemDetailsWithCause("Not implemented", http.StatusNotImplemented, "N2 Information type not supported", utils.CauseNotImplemented)
 			return nil, "", problemDetails, nil
 		}
@@ -274,17 +278,20 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 
 		// TODO: only support transfer N2 SM information now
 		if n2Info != nil {
-			smInfo := requestData.N2InfoContainer.GetSmInfo()
-			switch smInfo.N2InfoContent.GetNgapIeType() {
+			smInfo := n2InfoContainer.GetSmInfo()
+			n2InfoContent, _ := smInfo.GetN2InfoContentOk()
+			switch n2InfoContent.GetNgapIeType() {
 			case models.NGAPIETYPE_PDU_RES_SETUP_REQ:
 				ue.ProducerLog.Debugln("AMF Transfer NGAP PDU Session Resource Setup Request from SMF")
 				if ranUe.SentInitialContextSetupRequest {
 					list := ngapType.PDUSessionResourceSetupListSUReq{}
-					ngap_message.AppendPDUSessionResourceSetupListSUReq(&list, smInfo.PduSessionId, *smInfo.SNssai, nasPdu, n2Info)
+					sNssai, _ := smInfo.GetSNssaiOk()
+					ngap_message.AppendPDUSessionResourceSetupListSUReq(&list, smInfo.GetPduSessionId(), *sNssai, nasPdu, n2Info)
 					ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nil, list)
 				} else {
 					list := ngapType.PDUSessionResourceSetupListCxtReq{}
-					ngap_message.AppendPDUSessionResourceSetupListCxtReq(&list, smInfo.PduSessionId, *smInfo.SNssai, nasPdu, n2Info)
+					sNssai, _ := smInfo.GetSNssaiOk()
+					ngap_message.AppendPDUSessionResourceSetupListCxtReq(&list, smInfo.GetPduSessionId(), *sNssai, nasPdu, n2Info)
 					ngap_message.SendInitialContextSetupRequest(ue, anType, nil, &list, nil, nil, nil)
 					ranUe.SentInitialContextSetupRequest = true
 				}
@@ -294,7 +301,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			case models.NGAPIETYPE_PDU_RES_MOD_REQ:
 				ue.ProducerLog.Debugln("AMF Transfer NGAP PDU Session Resource Modify Request from SMF")
 				list := ngapType.PDUSessionResourceModifyListModReq{}
-				ngap_message.AppendPDUSessionResourceModifyListModReq(&list, smInfo.PduSessionId, nasPdu, n2Info)
+				ngap_message.AppendPDUSessionResourceModifyListModReq(&list, smInfo.GetPduSessionId(), nasPdu, n2Info)
 				ngap_message.SendPDUSessionResourceModifyRequest(ranUe, list)
 				n1n2MessageTransferRspData = models.NewN1N2MessageTransferRspData(models.N1N2MESSAGETRANSFERCAUSE_N1_N2_TRANSFER_INITIATED)
 				// context.StoreContextInDB(ue)
@@ -302,13 +309,13 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			case models.NGAPIETYPE_PDU_RES_REL_CMD:
 				ue.ProducerLog.Debugln("AMF Transfer NGAP PDU Session Resource Release Command from SMF")
 				list := ngapType.PDUSessionResourceToReleaseListRelCmd{}
-				ngap_message.AppendPDUSessionResourceToReleaseListRelCmd(&list, smInfo.PduSessionId, n2Info)
+				ngap_message.AppendPDUSessionResourceToReleaseListRelCmd(&list, smInfo.GetPduSessionId(), n2Info)
 				ngap_message.SendPDUSessionResourceReleaseCommand(ranUe, nasPdu, list)
 				n1n2MessageTransferRspData = models.NewN1N2MessageTransferRspData(models.N1N2MESSAGETRANSFERCAUSE_N1_N2_TRANSFER_INITIATED)
 				// context.StoreContextInDB(ue)
 				return n1n2MessageTransferRspData, "", nil, nil
 			default:
-				ue.ProducerLog.Errorf("NGAP IE Type[%s] is not supported for SmInfo", smInfo.N2InfoContent.NgapIeType)
+				ue.ProducerLog.Errorf("NGAP IE Type[%s] is not supported for SmInfo", n2InfoContent.NgapIeType)
 				problemDetails = utils.ProblemDetailsUnspecified()
 				return nil, "", problemDetails, nil
 			}
@@ -318,8 +325,11 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	// UE is CM-IDLE
 
 	// 409: transfer a N2 PDU Session Resource Release Command to a 5G-AN and if the UE is in CM-IDLE
-	if n2Info != nil && requestData.N2InfoContainer != nil && requestData.N2InfoContainer.SmInfo != nil &&
-		requestData.N2InfoContainer.SmInfo.N2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_REL_CMD {
+	// The Ok getters are nil-safe, so an absent N2InfoContainer, SmInfo or N2InfoContent
+	// gives an empty NGAP IE type here.
+	idleSmInfo, _ := n2InfoContainer.GetSmInfoOk()
+	idleN2InfoContent, _ := idleSmInfo.GetN2InfoContentOk()
+	if n2Info != nil && idleN2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_REL_CMD {
 		probDetails := utils.ProblemDetailsWithCause("UE in CM-IDLE state", http.StatusConflict, "UE is in CM-IDLE state", utils.CauseUeInCmIdleState)
 		transferErr = models.NewN1N2MessageTransferError(*probDetails)
 		return nil, "", nil, transferErr
@@ -349,12 +359,12 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	// in subclause 5.2.2.3.1.2 of TS29518
 	if anType == models.ACCESSTYPE__3_GPP_ACCESS {
 		if requestData.GetSkipInd() && n2Info == nil {
-			n1n2MessageTransferRspData.Cause = models.N1N2MESSAGETRANSFERCAUSE_N1_MSG_NOT_TRANSFERRED
+			n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_N1_MSG_NOT_TRANSFERRED)
 		} else {
-			n1n2MessageTransferRspData.Cause = models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE
+			n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE)
 			message := context.N1N2Message{
 				Request:     n1n2MessageTransferRequest,
-				Status:      n1n2MessageTransferRspData.Cause,
+				Status:      n1n2MessageTransferRspData.GetCause(),
 				ResourceUri: locationHeader,
 				N1Msg:       n1Msg,
 				N2Info:      n2Info,
@@ -402,14 +412,14 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			}
 
 			if n2Info == nil {
-				n1n2MessageTransferRspData.Cause = models.N1N2MESSAGETRANSFERCAUSE_N1_N2_TRANSFER_INITIATED
+				n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_N1_N2_TRANSFER_INITIATED)
 				gmm_message.SendDLNASTransport(ranUe, models.ACCESSTYPE__3_GPP_ACCESS,
 					nasMessage.PayloadContainerTypeN1SMInfo, n1Msg, requestData.GetPduSessionId(), 0, nil, 0)
 			} else {
-				n1n2MessageTransferRspData.Cause = models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE
+				n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE)
 				message := context.N1N2Message{
 					Request:     n1n2MessageTransferRequest,
-					Status:      n1n2MessageTransferRspData.Cause,
+					Status:      n1n2MessageTransferRspData.GetCause(),
 					ResourceUri: locationHeader,
 					N1Msg:       n1Msg,
 					N2Info:      n2Info,
@@ -430,10 +440,10 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 		} else {
 			// Case C ( UE is CM-IDLE in both Non-3GPP access and 3GPP access and the associated access ype is Non-3GPP access)
 			// in subclause 5.2.2.3.1.2 of TS29518
-			n1n2MessageTransferRspData.Cause = models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE
+			n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE)
 			message := context.N1N2Message{
 				Request:     n1n2MessageTransferRequest,
-				Status:      n1n2MessageTransferRspData.Cause,
+				Status:      n1n2MessageTransferRspData.GetCause(),
 				ResourceUri: locationHeader,
 				N1Msg:       n1Msg,
 				N2Info:      n2Info,
@@ -575,7 +585,7 @@ func N1N2MessageSubscribeProcedure(ueContextID string,
 		problemDetails := utils.ProblemDetailsSystemFailure(err.Error())
 		return nil, problemDetails
 	} else {
-		ueN1N2InfoSubscriptionCreatedData.N1n2NotifySubscriptionId = strconv.Itoa(int(newSubscriptionID))
+		ueN1N2InfoSubscriptionCreatedData.SetN1n2NotifySubscriptionId(strconv.Itoa(int(newSubscriptionID)))
 		ue.N1N2MessageSubscription.Store(newSubscriptionID, ueN1N2InfoSubscriptionCreateData)
 	}
 	return ueN1N2InfoSubscriptionCreatedData, nil

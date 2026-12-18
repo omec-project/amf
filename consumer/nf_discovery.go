@@ -91,11 +91,11 @@ func SendNfDiscoveryToNrf(ctx context.Context, nrfUri string, targetNfType, requ
 
 	amfSelf := amf_context.AMF_Self()
 
-	for _, nfProfile := range result.NfInstances {
+	for _, nfProfile := range result.GetNfInstances() {
 		// checking whether the AMF subscribed to this target nfinstanceid or not
-		if _, ok := amfSelf.NfStatusSubscriptions.Load(nfProfile.NfInstanceId); !ok {
+		if _, ok := amfSelf.NfStatusSubscriptions.Load(nfProfile.GetNfInstanceId()); !ok {
 			nfInstanceIdCond := models.NewNfInstanceIdCond()
-			nfInstanceIdCond.SetNfInstanceId(nfProfile.NfInstanceId)
+			nfInstanceIdCond.SetNfInstanceId(nfProfile.GetNfInstanceId())
 			nrfSubscriptionData := models.NewSubscriptionData(
 				fmt.Sprintf("%s/namf-callback/v1/nf-status-notify", amfSelf.GetIPv4Uri()))
 			nrfSubscriptionData.SetSubscrCond(models.NfInstanceIdCondAsSubscrCond(nfInstanceIdCond))
@@ -153,10 +153,10 @@ func SendNfDiscoveryToNrfCacheQuery(ctx context.Context, nrfUri string, targetNf
 
 	amfSelf := amf_context.AMF_Self()
 
-	for _, nfProfile := range result.NfInstances {
-		if _, ok := amfSelf.NfStatusSubscriptions.Load(nfProfile.NfInstanceId); !ok {
+	for _, nfProfile := range result.GetNfInstances() {
+		if _, ok := amfSelf.NfStatusSubscriptions.Load(nfProfile.GetNfInstanceId()); !ok {
 			nfInstanceIdCond := models.NewNfInstanceIdCond()
-			nfInstanceIdCond.SetNfInstanceId(nfProfile.NfInstanceId)
+			nfInstanceIdCond.SetNfInstanceId(nfProfile.GetNfInstanceId())
 			nrfSubscriptionData := models.NewSubscriptionData(
 				fmt.Sprintf("%s/namf-callback/v1/nf-status-notify", amfSelf.GetIPv4Uri()))
 			nrfSubscriptionData.SetSubscrCond(models.NfInstanceIdCondAsSubscrCond(nfInstanceIdCond))
@@ -185,8 +185,8 @@ func SearchUdmSdmInstance(ctx context.Context, ue *amf_context.AmfUe, nrfUri str
 
 	// select the first UDM_SDM, TODO: select base on other info
 	var sdmUri string
-	for _, nfProfile := range resp.NfInstances {
-		ue.UdmId = nfProfile.NfInstanceId
+	for _, nfProfile := range resp.GetNfInstances() {
+		ue.UdmId = nfProfile.GetNfInstanceId()
 		sdmUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NUDM_SDM, models.NFSERVICESTATUS_REGISTERED)
 		if sdmUri != "" {
 			break
@@ -211,8 +211,8 @@ func SearchNssfNSSelectionInstance(ctx context.Context, ue *amf_context.AmfUe, n
 
 	// select the first NSSF, TODO: select base on other info
 	var nssfUri string
-	for _, nfProfile := range resp.NfInstances {
-		ue.NssfId = nfProfile.NfInstanceId
+	for _, nfProfile := range resp.GetNfInstances() {
+		ue.NssfId = nfProfile.GetNfInstanceId()
 		nssfUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NNSSF_NSSELECTION, models.NFSERVICESTATUS_REGISTERED)
 		if nssfUri != "" {
 			break
@@ -236,7 +236,7 @@ func SearchAmfCommunicationInstance(ctx context.Context, ue *amf_context.AmfUe, 
 
 	// select the first AMF, TODO: select base on other info
 	var amfUri string
-	for _, nfProfile := range resp.NfInstances {
+	for _, nfProfile := range resp.GetNfInstances() {
 		ue.TargetAmfProfile = &nfProfile
 		amfUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NAMF_COMM, models.NFSERVICESTATUS_REGISTERED)
 		if amfUri != "" {

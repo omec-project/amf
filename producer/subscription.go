@@ -40,18 +40,18 @@ func AMFStatusChangeSubscribeProcedure(subscriptionDataReq models.SubscriptionDa
 ) {
 	amfSelf := context.AMF_Self()
 
-	for _, guami := range subscriptionDataReq.GuamiList {
+	for _, guami := range subscriptionDataReq.GetGuamiList() {
 		for _, servedGumi := range amfSelf.ServedGuamiList {
 			if reflect.DeepEqual(guami, servedGumi) {
 				// AMF status is available
-				subscriptionDataRsp.GuamiList = append(subscriptionDataRsp.GuamiList, guami)
+				subscriptionDataRsp.SetGuamiList(append(subscriptionDataRsp.GetGuamiList(), guami))
 			}
 		}
 	}
 
-	if subscriptionDataRsp.GuamiList != nil {
+	if subscriptionDataRsp.GetGuamiList() != nil {
 		newSubscriptionID := amfSelf.NewAMFStatusSubscription(subscriptionDataReq)
-		locationHeader = subscriptionDataReq.AmfStatusUri + "/" + newSubscriptionID
+		locationHeader = subscriptionDataReq.GetAmfStatusUri() + "/" + newSubscriptionID
 		logger.CommLog.Infof("new AMF Status Subscription[%s]", newSubscriptionID)
 		return
 	} else {
@@ -112,10 +112,10 @@ func AMFStatusChangeSubscribeModifyProcedure(subscriptionID string, subscription
 	} else {
 		logger.CommLog.Debugf("Modify AMF status subscription[%s]", subscriptionID)
 
-		currentSubscriptionData.GuamiList = currentSubscriptionData.GuamiList[:0]
+		currentSubscriptionData.SetGuamiList(currentSubscriptionData.GetGuamiList()[:0])
 
-		currentSubscriptionData.GuamiList = append(currentSubscriptionData.GuamiList, subscriptionData.GuamiList...)
-		currentSubscriptionData.AmfStatusUri = subscriptionData.AmfStatusUri
+		currentSubscriptionData.SetGuamiList(append(currentSubscriptionData.GetGuamiList(), subscriptionData.GetGuamiList()...))
+		currentSubscriptionData.SetAmfStatusUri(subscriptionData.GetAmfStatusUri())
 
 		amfSelf.AMFStatusSubscriptions.Store(subscriptionID, currentSubscriptionData)
 		return currentSubscriptionData, nil

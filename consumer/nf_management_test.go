@@ -55,8 +55,8 @@ func TestGetNfProfileUsesFqdnForHostnameRegistration(t *testing.T) {
 	if profile.GetFqdn() != nfName {
 		t.Fatalf("profile fqdn = %q, want %q", profile.GetFqdn(), nfName)
 	}
-	if len(profile.Ipv4Addresses) != 0 {
-		t.Fatalf("expected no ipv4Addresses, got %+v", profile.Ipv4Addresses)
+	if len(profile.GetIpv4Addresses()) != 0 {
+		t.Fatalf("expected no ipv4Addresses, got %+v", profile.GetIpv4Addresses())
 	}
 	nfServiceList := profile.GetNfServiceList()
 	if len(nfServiceList) != 1 {
@@ -66,16 +66,16 @@ func TestGetNfProfileUsesFqdnForHostnameRegistration(t *testing.T) {
 	if service.GetFqdn() != nfName {
 		t.Fatalf("service fqdn = %q, want %q", service.GetFqdn(), nfName)
 	}
-	if len(service.IpEndPoints) != 1 {
-		t.Fatalf("expected 1 ip endpoint, got %d", len(service.IpEndPoints))
+	if len(service.GetIpEndPoints()) != 1 {
+		t.Fatalf("expected 1 ip endpoint, got %d", len(service.GetIpEndPoints()))
 	}
-	if service.IpEndPoints[0].GetIpv4Address() != "" {
-		t.Fatalf("expected empty endpoint ipv4Address, got %q", service.IpEndPoints[0].GetIpv4Address())
+	if service.GetIpEndPoints()[0].GetIpv4Address() != "" {
+		t.Fatalf("expected empty endpoint ipv4Address, got %q", service.GetIpEndPoints()[0].GetIpv4Address())
 	}
 	if service.GetApiPrefix() != "http://amf:29518" {
 		t.Fatalf("service apiPrefix = %q, want %q", service.GetApiPrefix(), "http://amf:29518")
 	}
-	if callback := profile.DefaultNotificationSubscriptions[0].CallbackUri; callback != "http://amf:29518/namf-callback/v1/n1-message-notify" {
+	if callback := profile.GetDefaultNotificationSubscriptions()[0].GetCallbackUri(); callback != "http://amf:29518/namf-callback/v1/n1-message-notify" {
 		t.Fatalf("callbackUri = %q, want %q", callback, "http://amf:29518/namf-callback/v1/n1-message-notify")
 	}
 }
@@ -105,24 +105,24 @@ func TestGetNfProfileUsesIpv4AddressForLiteralRegistration(t *testing.T) {
 	if profile.GetFqdn() != "" {
 		t.Fatalf("profile fqdn = %q, want empty", profile.GetFqdn())
 	}
-	if len(profile.Ipv4Addresses) != 1 || profile.Ipv4Addresses[0] != registerIPv4 {
-		t.Fatalf("profile ipv4Addresses = %+v, want [%s]", profile.Ipv4Addresses, registerIPv4)
+	if len(profile.GetIpv4Addresses()) != 1 || profile.GetIpv4Addresses()[0] != registerIPv4 {
+		t.Fatalf("profile ipv4Addresses = %+v, want [%s]", profile.GetIpv4Addresses(), registerIPv4)
 	}
 	service := profile.GetNfServiceList()["0"]
 	if service.GetFqdn() != "" {
 		t.Fatalf("service fqdn = %q, want empty", service.GetFqdn())
 	}
-	if service.IpEndPoints[0].GetIpv4Address() != registerIPv4 {
-		t.Fatalf("endpoint ipv4Address = %q, want %q", service.IpEndPoints[0].GetIpv4Address(), registerIPv4)
+	if service.GetIpEndPoints()[0].GetIpv4Address() != registerIPv4 {
+		t.Fatalf("endpoint ipv4Address = %q, want %q", service.GetIpEndPoints()[0].GetIpv4Address(), registerIPv4)
 	}
 	if service.GetApiPrefix() != "http://"+registerIPv4+":29518" {
 		t.Fatalf("service apiPrefix = %q, want %q", service.GetApiPrefix(), "http://"+registerIPv4+":29518")
 	}
-	if service.IpEndPoints[0].GetPort() != int32(29518) {
-		t.Fatalf("endpoint port = %d, want %d", service.IpEndPoints[0].GetPort(), 29518)
+	if service.GetIpEndPoints()[0].GetPort() != int32(29518) {
+		t.Fatalf("endpoint port = %d, want %d", service.GetIpEndPoints()[0].GetPort(), 29518)
 	}
-	if service.IpEndPoints[0].GetTransport() != models.TRANSPORTPROTOCOL_TCP {
-		t.Fatalf("endpoint transport = %q, want %q", service.IpEndPoints[0].GetTransport(), models.TRANSPORTPROTOCOL_TCP)
+	if service.GetIpEndPoints()[0].GetTransport() != models.TRANSPORTPROTOCOL_TCP {
+		t.Fatalf("endpoint transport = %q, want %q", service.GetIpEndPoints()[0].GetTransport(), models.TRANSPORTPROTOCOL_TCP)
 	}
 	if uri := amfCtx.GetSbiUri(); uri != "http://"+registerIPv4+":29518" {
 		t.Fatalf("GetSbiUri() = %q, want %q", uri, "http://"+registerIPv4+":29518")

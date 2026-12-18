@@ -180,12 +180,10 @@ func BuildNGSetupResponse() ([]byte, error) {
 	servedGUAMIList := ie.Value.ServedGUAMIList
 	for _, guami := range amfSelf.ServedGuamiList {
 		servedGUAMIItem := ngapType.ServedGUAMIItem{}
-		plmnId := models.PlmnId{
-			Mcc: guami.PlmnId.GetMcc(),
-			Mnc: guami.PlmnId.GetMnc(),
-		}
+		guamiPlmn := guami.GetPlmnId()
+		plmnId := *models.NewPlmnId(guamiPlmn.GetMcc(), guamiPlmn.GetMnc())
 		servedGUAMIItem.GUAMI.PLMNIdentity = ngapconv.PlmnIdToNgap(plmnId)
-		regionId, setId, prtId := ngapConvert.AmfIdToNgap(guami.AmfId)
+		regionId, setId, prtId := ngapConvert.AmfIdToNgap(guami.GetAmfId())
 		servedGUAMIItem.GUAMI.AMFRegionID.Value = regionId
 		servedGUAMIItem.GUAMI.AMFSetID.Value = setId
 		servedGUAMIItem.GUAMI.AMFPointer.Value = prtId
@@ -215,8 +213,8 @@ func BuildNGSetupResponse() ([]byte, error) {
 	pLMNSupportList := ie.Value.PLMNSupportList
 	for _, plmnItem := range amfSelf.PlmnSupportList {
 		pLMNSupportItem := ngapType.PLMNSupportItem{}
-		pLMNSupportItem.PLMNIdentity = ngapconv.PlmnIdToNgap(plmnItem.PlmnId)
-		for _, snssai := range plmnItem.SNssaiList {
+		pLMNSupportItem.PLMNIdentity = ngapconv.PlmnIdToNgap(plmnItem.GetPlmnId())
+		for _, snssai := range plmnItem.GetSNssaiList() {
 			sliceSupportItem := ngapType.SliceSupportItem{}
 			sliceSupportItem.SNSSAI = ngapconv.SNssaiToNgap(snssai)
 			pLMNSupportItem.SliceSupportList.List = append(pLMNSupportItem.SliceSupportList.List, sliceSupportItem)
@@ -714,8 +712,9 @@ func BuildPDUSessionResourceSetupRequest(ue *context.RanUe, nasPdu []byte,
 		ueAmbrUL, ueAmbrDL = 1000000000, 1000000000
 		logger.NgapLog.Warnf("subscribed UE AMBR is nil; using default AMBR values (%d UL, %d DL)", ueAmbrUL, ueAmbrDL)
 	} else {
-		ueAmbrUL = ngapConvert.UEAmbrToInt64(amfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetUplink())
-		ueAmbrDL = ngapConvert.UEAmbrToInt64(amfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetDownlink())
+		subscribedUeAmbr, _ := amfUe.AccessAndMobilitySubscriptionData.GetSubscribedUeAmbrOk()
+		ueAmbrUL = ngapConvert.UEAmbrToInt64(subscribedUeAmbr.GetUplink())
+		ueAmbrDL = ngapConvert.UEAmbrToInt64(subscribedUeAmbr.GetDownlink())
 	}
 
 	ie.Value.UEAggregateMaximumBitRate.UEAggregateMaximumBitRateUL.Value = ueAmbrUL
@@ -993,12 +992,10 @@ func BuildInitialContextSetupRequest(
 
 	servedGuami := amfSelf.ServedGuamiList[0]
 
-	plmnId := models.PlmnId{
-		Mcc: servedGuami.PlmnId.GetMcc(),
-		Mnc: servedGuami.PlmnId.GetMnc(),
-	}
+	servedPlmn := servedGuami.GetPlmnId()
+	plmnId := *models.NewPlmnId(servedPlmn.GetMcc(), servedPlmn.GetMnc())
 	*plmnID = ngapconv.PlmnIdToNgap(plmnId)
-	amfRegionID.Value, amfSetID.Value, amfPtrID.Value = ngapConvert.AmfIdToNgap(servedGuami.AmfId)
+	amfRegionID.Value, amfSetID.Value, amfPtrID.Value = ngapConvert.AmfIdToNgap(servedGuami.GetAmfId())
 
 	initialContextSetupRequestIEs.List = append(initialContextSetupRequestIEs.List, ie)
 
@@ -1539,12 +1536,10 @@ func BuildHandoverRequest(ue *context.RanUe, cause ngapType.Cause,
 	amfPtrID := &guami.AMFPointer
 
 	servedGuami := amfSelf.ServedGuamiList[0]
-	plmnId := models.PlmnId{
-		Mcc: servedGuami.PlmnId.GetMcc(),
-		Mnc: servedGuami.PlmnId.GetMnc(),
-	}
+	servedPlmn := servedGuami.GetPlmnId()
+	plmnId := *models.NewPlmnId(servedPlmn.GetMcc(), servedPlmn.GetMnc())
 	*plmnID = ngapconv.PlmnIdToNgap(plmnId)
-	amfRegionID.Value, amfSetID.Value, amfPtrID.Value = ngapConvert.AmfIdToNgap(servedGuami.AmfId)
+	amfRegionID.Value, amfSetID.Value, amfPtrID.Value = ngapConvert.AmfIdToNgap(servedGuami.GetAmfId())
 
 	handoverRequestIEs.List = append(handoverRequestIEs.List, ie)
 
@@ -1975,8 +1970,8 @@ func BuildPaging(
 		for _, tai := range registrationArea {
 			var tac []byte
 			taiListforPagingItem := ngapType.TAIListForPagingItem{}
-			taiListforPagingItem.TAI.PLMNIdentity = ngapconv.PlmnIdToNgap(tai.PlmnId)
-			tac, err = hex.DecodeString(tai.Tac)
+			taiListforPagingItem.TAI.PLMNIdentity = ngapconv.PlmnIdToNgap(tai.GetPlmnId())
+			tac, err = hex.DecodeString(tai.GetTac())
 			if err != nil {
 				logger.NgapLog.Errorf("[Build Error] DecodeString tai.Tac error: %+v", err)
 			}
@@ -2041,14 +2036,14 @@ func BuildPaging(
 				recommendedCellItem.NGRANCGI.Present = ngapType.NGRANCGIPresentNRCGI
 				recommendedCellItem.NGRANCGI.NRCGI = new(ngapType.NRCGI)
 				nrCGI := recommendedCellItem.NGRANCGI.NRCGI
-				nrCGI.PLMNIdentity = ngapconv.PlmnIdToNgap(recommendedCell.NgRanCGI.NRCGI.PlmnId)
-				nrCGI.NRCellIdentity.Value = ngapConvert.HexToBitString(recommendedCell.NgRanCGI.NRCGI.NrCellId, 36)
+				nrCGI.PLMNIdentity = ngapconv.PlmnIdToNgap(recommendedCell.NgRanCGI.NRCGI.GetPlmnId())
+				nrCGI.NRCellIdentity.Value = ngapConvert.HexToBitString(recommendedCell.NgRanCGI.NRCGI.GetNrCellId(), 36)
 			case context.NgRanCgiPresentEUTRACGI:
 				recommendedCellItem.NGRANCGI.Present = ngapType.NGRANCGIPresentEUTRACGI
 				recommendedCellItem.NGRANCGI.EUTRACGI = new(ngapType.EUTRACGI)
 				eutraCGI := recommendedCellItem.NGRANCGI.EUTRACGI
-				eutraCGI.PLMNIdentity = ngapconv.PlmnIdToNgap(recommendedCell.NgRanCGI.EUTRACGI.PlmnId)
-				eutraCGI.EUTRACellIdentity.Value = ngapConvert.HexToBitString(recommendedCell.NgRanCGI.EUTRACGI.EutraCellId, 28)
+				eutraCGI.PLMNIdentity = ngapconv.PlmnIdToNgap(recommendedCell.NgRanCGI.EUTRACGI.GetPlmnId())
+				eutraCGI.EUTRACellIdentity.Value = ngapConvert.HexToBitString(recommendedCell.NgRanCGI.EUTRACGI.GetEutraCellId(), 28)
 			}
 
 			if recommendedCell.TimeStayedInCell != nil {

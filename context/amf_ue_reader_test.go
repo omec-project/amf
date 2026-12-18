@@ -267,12 +267,12 @@ func TestASnapshotDoesNotShareItsEventList(t *testing.T) {
 	// What a patch does to the list it is holding.
 	events[0] = models.AmfEvent{Type: models.AMFEVENTTYPE_SUBSCRIPTION_ID_CHANGE}
 
-	if got := taken.EventSubscription.EventList[0].Type; got != models.AMFEVENTTYPE_LOCATION_REPORT {
+	if got := taken.EventSubscription.GetEventList()[0].GetType(); got != models.AMFEVENTTYPE_LOCATION_REPORT {
 		t.Errorf("the snapshot's first event became %v, want the %v it was taken of: the list is shared, so a patch rewrites what a reader is already reading",
 			got, models.AMFEVENTTYPE_LOCATION_REPORT)
 	}
 
-	if &taken.EventSubscription.EventList[0] == &subscription.EventSubscription.EventList[0] {
+	if &taken.EventSubscription.GetEventList()[0] == &subscription.EventSubscription.GetEventList()[0] {
 		t.Error("the snapshot and the subscription name one array")
 	}
 

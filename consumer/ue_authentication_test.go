@@ -29,8 +29,8 @@ func TestServingNetworkPlmnIDUsesTaiWhenPresent(t *testing.T) {
 		t.Fatal("expected serving PLMN to be allocated")
 		return
 	}
-	if plmnID.Mcc != "315" || plmnID.Mnc != "010" {
-		t.Fatalf("expected TAI PLMN 315/010, got %s/%s", plmnID.Mcc, plmnID.Mnc)
+	if plmnID.GetMcc() != "315" || plmnID.GetMnc() != "010" {
+		t.Fatalf("expected TAI PLMN 315/010, got %s/%s", plmnID.GetMcc(), plmnID.GetMnc())
 		return
 	}
 }
@@ -48,8 +48,8 @@ func TestServingNetworkPlmnIDFallsBackToGuami(t *testing.T) {
 		t.Fatal("expected serving PLMN to be allocated")
 		return
 	}
-	if plmnID.Mcc != "208" || plmnID.Mnc != "93" {
-		t.Fatalf("expected GUAMI PLMN 208/93, got %s/%s", plmnID.Mcc, plmnID.Mnc)
+	if plmnID.GetMcc() != "208" || plmnID.GetMnc() != "93" {
+		t.Fatalf("expected GUAMI PLMN 208/93, got %s/%s", plmnID.GetMcc(), plmnID.GetMnc())
 		return
 	}
 }

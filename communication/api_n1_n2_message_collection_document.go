@@ -38,7 +38,7 @@ import (
 func HTTPN1N2MessageTransfer(c *gin.Context) {
 	logger.CommLog.Infoln("Handle Post /ue-contexts/:ueContextId/n1-n2-messages")
 	var n1n2MessageTransferRequest models.N1N2MessageTransferRequest
-	n1n2MessageTransferRequest.JsonData = models.NewN1N2MessageTransferReqData()
+	n1n2MessageTransferRequest.SetJsonData(*models.NewN1N2MessageTransferReqData())
 
 	requestBody, err := c.GetRawData()
 	if err != nil {

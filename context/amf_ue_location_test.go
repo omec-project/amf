@@ -22,12 +22,14 @@ func TestTheSnapshotCarriesTheUEsCurrentNRLocation(t *testing.T) {
 	later := earlier.Add(time.Minute)
 	nrAt := func(ts *time.Time) *models.NrLocation {
 		nr := models.NewNrLocation(*models.NewTai(plmn, "000001"), *models.NewNcgi(plmn, "000000010"))
-		nr.UeLocationTimestamp = ts
+		if ts != nil {
+			nr.SetUeLocationTimestamp(*ts)
+		}
 		return nr
 	}
 	eutraAt := func(ts time.Time) *models.EutraLocation {
 		eutra := models.NewEutraLocation(*models.NewTai(plmn, "000002"), *models.NewEcgi(plmn, "0000001"))
-		eutra.UeLocationTimestamp = &ts
+		eutra.SetUeLocationTimestamp(ts)
 		return eutra
 	}
 
@@ -57,8 +59,8 @@ func TestTheSnapshotCarriesTheUEsCurrentNRLocation(t *testing.T) {
 			if got == nil {
 				t.Fatal("the snapshot reports no NR location, want the UE's NR cell")
 			}
-			if got.Tai.PlmnId != plmn || got.Tai.Tac != "000001" ||
-				got.Ncgi.PlmnId != plmn || got.Ncgi.NrCellId != "000000010" {
+			if got.Tai.GetPlmnId() != plmn || got.Tai.GetTac() != "000001" ||
+				got.Ncgi.GetPlmnId() != plmn || got.Ncgi.GetNrCellId() != "000000010" {
 				t.Errorf("the snapshot reports %+v, want TAI 208-93/000001 and cell 000000010", *got)
 			}
 		})

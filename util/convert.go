@@ -50,8 +50,8 @@ func PlmnIdStringToModels(plmnId string) (plmnID models.PlmnId, err error) {
 		}
 	}
 
-	plmnID.Mcc = plmnId[:3]
-	plmnID.Mnc = plmnId[3:]
+	plmnID.SetMcc(plmnId[:3])
+	plmnID.SetMnc(plmnId[3:])
 	return plmnID, nil
 }
 

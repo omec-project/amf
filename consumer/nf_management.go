@@ -33,20 +33,14 @@ func getNfProfile(amfCtx *amfContext.AMFContext, accessAndMobilityConfig []nfCon
 	profile.SetNfStatus(models.NFSTATUS_REGISTERED)
 	plmns := make([]models.PlmnId, 0, len(accessAndMobilityConfig))
 	for _, accessAndMobilityData := range accessAndMobilityConfig {
-		nfPlmn := models.PlmnId{
-			Mcc: accessAndMobilityData.PlmnId.GetMcc(),
-			Mnc: accessAndMobilityData.PlmnId.GetMnc(),
-		}
-		plmns = append(plmns, nfPlmn)
+		nfPlmn := models.NewPlmnId(accessAndMobilityData.PlmnId.GetMcc(), accessAndMobilityData.PlmnId.GetMnc())
+		plmns = append(plmns, *nfPlmn)
 	}
 	profile.SetPlmnList(plmns)
 	perPlmnSnssaiList := []models.PlmnSnssai{}
 	for _, plmnSnssai := range newPlmnSnssai {
-		perPlmnSnssai := models.PlmnSnssai{
-			PlmnId:     plmnSnssai.PlmnId,
-			SNssaiList: plmnSnssai.SNssaiList,
-		}
-		perPlmnSnssaiList = append(perPlmnSnssaiList, perPlmnSnssai)
+		perPlmnSnssai := models.NewPlmnSnssai(plmnSnssai.GetPlmnId(), plmnSnssai.GetSNssaiList())
+		perPlmnSnssaiList = append(perPlmnSnssaiList, *perPlmnSnssai)
 	}
 	profile.SetPerPlmnSnssaiList(perPlmnSnssaiList)
 	var amfInfo models.AmfInfo
@@ -54,25 +48,25 @@ func getNfProfile(amfCtx *amfContext.AMFContext, accessAndMobilityConfig []nfCon
 		err = openapi.ReportError("guami list is empty in AMF")
 		return profile, err
 	}
-	regionId, setId, _, err := util.SeparateAmfId(newGuamiList[0].AmfId)
+	regionId, setId, _, err := util.SeparateAmfId(newGuamiList[0].GetAmfId())
 	if err != nil {
 		return profile, err
 	}
-	amfInfo.AmfRegionId = regionId
-	amfInfo.AmfSetId = setId
-	amfInfo.GuamiList = newGuamiList
+	amfInfo.SetAmfRegionId(regionId)
+	amfInfo.SetAmfSetId(setId)
+	amfInfo.SetGuamiList(newGuamiList)
 	if len(newSupportedTais) == 0 {
 		err = openapi.ReportError("SupportTaiList is empty in AMF")
 		return profile, err
 	}
-	amfInfo.TaiList = newSupportedTais
+	amfInfo.SetTaiList(newSupportedTais)
 	profile.SetAmfInfo(amfInfo)
 	if amfCtx.RegisterIPv4 == "" {
 		err = openapi.ReportError("AMF Address is empty")
 		return profile, err
 	}
 	if registerIPv4 := amfCtx.RegisterIPv4Address(); registerIPv4 != "" {
-		profile.SetIpv4Addresses(append(profile.Ipv4Addresses, registerIPv4))
+		profile.SetIpv4Addresses(append(profile.GetIpv4Addresses(), registerIPv4))
 	} else if fqdn := amfCtx.RegisterFQDN(); fqdn != "" {
 		profile.SetFqdn(fqdn)
 	}
@@ -89,7 +83,7 @@ func getNfProfile(amfCtx *amfContext.AMFContext, accessAndMobilityConfig []nfCon
 
 	defaultNotificationSubscription := models.NewDefaultNotificationSubscription(models.NOTIFICATIONTYPE_N1_MESSAGES, fmt.Sprintf("%s/namf-callback/v1/n1-message-notify", amfCtx.GetSbiUri()))
 	defaultNotificationSubscription.SetN1MessageClass(models.N1MESSAGECLASS__5_GMM)
-	profile.DefaultNotificationSubscriptions = append(profile.DefaultNotificationSubscriptions, *defaultNotificationSubscription)
+	profile.SetDefaultNotificationSubscriptions(append(profile.GetDefaultNotificationSubscriptions(), *defaultNotificationSubscription))
 	return profile, nil
 }
 

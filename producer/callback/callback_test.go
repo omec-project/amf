@@ -92,8 +92,8 @@ func TestSendN1MessageNotifyUsesExactCallbackURI(t *testing.T) {
 		t.Fatalf("expected exact callback URI path, got %q", receivedRequestURI)
 	}
 	jsonData := receivedRequest.GetJsonData()
-	if jsonData.N1NotifySubscriptionId == nil || *jsonData.N1NotifySubscriptionId != "7" {
-		t.Fatalf("expected subscription id 7, got %+v", jsonData.N1NotifySubscriptionId)
+	if subscriptionId, ok := jsonData.GetN1NotifySubscriptionIdOk(); !ok || *subscriptionId != "7" {
+		t.Fatalf("expected subscription id 7, got %+v", subscriptionId)
 	}
 	receivedN1Message := receivedRequest.GetBinaryDataN1Message()
 	if receivedN1Message == nil {

@@ -83,8 +83,8 @@ func assertTornDown(t *testing.T, ue *context.AmfUe) {
 
 	releaseCause, ok := ue.GetReleaseCause(models.ACCESSTYPE__3_GPP_ACCESS)
 	if !ok || releaseCause == nil || releaseCause.NgapCause == nil ||
-		releaseCause.NgapCause.Group != int32(ngapType.CausePresentNas) ||
-		releaseCause.NgapCause.Value != int32(ngapType.CauseNasPresentNormalRelease) {
+		releaseCause.NgapCause.GetGroup() != int32(ngapType.CausePresentNas) ||
+		releaseCause.NgapCause.GetValue() != int32(ngapType.CauseNasPresentNormalRelease) {
 		t.Errorf("no N2 release was sent for the rejected UE (release cause %+v)", releaseCause)
 	}
 	if _, ok := context.AMF_Self().UePool.Load(ue.Supi); ok {

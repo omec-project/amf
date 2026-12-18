@@ -14,7 +14,7 @@ import (
 )
 
 func CompareUserLocation(loc1 models.UserLocation, loc2 models.UserLocation) bool {
-	if loc1.EutraLocation != nil && loc2.EutraLocation != nil {
+	if loc1.HasEutraLocation() && loc2.HasEutraLocation() {
 		eutraloc1 := loc1.GetEutraLocation()
 		eutraloc2 := loc2.GetEutraLocation()
 		eutraloc1.UeLocationTimestamp = nil
@@ -45,12 +45,14 @@ func InTaiList(servedTai models.Tai, taiList []models.Tai) bool {
 }
 
 func IsTaiEqual(servedTai models.Tai, targetTai models.Tai) bool {
-	return servedTai.PlmnId.GetMcc() == targetTai.PlmnId.GetMcc() && servedTai.PlmnId.GetMnc() == targetTai.PlmnId.GetMnc() && servedTai.Tac == targetTai.Tac
+	servedPlmnID, targetPlmnID := servedTai.GetPlmnId(), targetTai.GetPlmnId()
+	return servedPlmnID.GetMcc() == targetPlmnID.GetMcc() && servedPlmnID.GetMnc() == targetPlmnID.GetMnc() &&
+		servedTai.GetTac() == targetTai.GetTac()
 }
 
 func TacInAreas(targetTac string, areas []models.Area) bool {
 	for _, area := range areas {
-		if slices.Contains(area.Tacs, targetTac) {
+		if slices.Contains(area.GetTacs(), targetTac) {
 			return true
 		}
 	}

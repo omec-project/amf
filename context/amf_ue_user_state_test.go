@@ -52,12 +52,13 @@ func TestAmfUeUserStateConcurrentAccess(t *testing.T) {
 		defer wg.Done()
 		for range iterations {
 			location := ue.GetLocation()
-			if location.NrLocation != nil {
+			if location.HasNrLocation() {
 				// Touch a member, not just the struct: a shallow copy would leave this
 				// read aliasing the live state, which is the defect one level down.
-				_ = location.NrLocation.Tai.Tac
+				_ = nrTai(&location).GetTac()
 			}
-			_ = ue.GetTai().Tac
+			tai := ue.GetTai()
+			_ = tai.GetTac()
 			_ = ue.GetRatType()
 			_ = ue.GetReachability()
 		}
@@ -77,9 +78,10 @@ func TestSetLocationCopiesFromTheCaller(t *testing.T) {
 	source := models.UserLocation{NrLocation: nrLocation}
 	ue.SetLocation(source)
 
-	source.NrLocation.Tai.Tac = mutatedTac
+	nrTai(&source).SetTac(mutatedTac)
 
-	if got := ue.GetLocation().NrLocation.Tai.Tac; got != "000001" {
+	stored := ue.GetLocation()
+	if got := nrTai(&stored).GetTac(); got != "000001" {
 		t.Fatalf("stored location follows the caller's structure: Tac = %q, want %q", got, "000001")
 	}
 }
@@ -99,14 +101,17 @@ func TestGetLocationCopiesToTheConsumer(t *testing.T) {
 
 	// What a NAS or NGAP procedure does next. In-package direct access, because the
 	// point is that no accessor is involved on this side.
-	ue.Location.NrLocation.Tai.Tac = mutatedTac
+	nrTai(&ue.Location).SetTac(mutatedTac)
 
-	if got.NrLocation.Tai.Tac != "000001" {
+	if nrTai(&got).GetTac() != "000001" {
 		t.Fatalf("returned location aliases the live field: Tac = %q, want %q",
-			got.NrLocation.Tai.Tac, "000001")
+			nrTai(&got).GetTac(), "000001")
 	}
 
-	if first, second := ue.GetLocation(), ue.GetLocation(); first.NrLocation == second.NrLocation {
+	first, second := ue.GetLocation(), ue.GetLocation()
+	firstNr, _ := first.GetNrLocationOk()
+	secondNr, _ := second.GetNrLocationOk()
+	if firstNr == secondNr {
 		t.Fatal("two reads share an NrLocation pointer, so the copy is shallow")
 	}
 }
@@ -120,13 +125,21 @@ func TestGetTaiCopiesTheNid(t *testing.T) {
 	ue.SetTai(models.Tai{Tac: "000001", Nid: &nid})
 
 	got := ue.GetTai()
-	if got.Nid == nil {
+	gotNid, ok := got.GetNidOk()
+	if !ok {
 		t.Fatal("Nid lost in the copy")
 	}
-	if got.Nid == ue.Tai.Nid {
+	if liveNid, _ := ue.Tai.GetNidOk(); gotNid == liveNid {
 		t.Fatal("returned Tai shares the live Nid pointer, so the copy is shallow")
 	}
-	if *got.Nid != nid {
-		t.Fatalf("Nid = %q, want %q", *got.Nid, nid)
+	if got.GetNid() != nid {
+		t.Fatalf("Nid = %q, want %q", got.GetNid(), nid)
 	}
+}
+
+// nrTai returns the TAI held in loc's NR location, through the same pointers loc holds.
+func nrTai(loc *models.UserLocation) *models.Tai {
+	nr, _ := loc.GetNrLocationOk()
+	tai, _ := nr.GetTaiOk()
+	return tai
 }

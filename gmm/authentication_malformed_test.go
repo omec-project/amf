@@ -27,9 +27,9 @@ func newAuthenticationUe(authType models.AuthType) *context.AmfUe {
 	av5gAka := models.NewAv5gAkaWithDefaults()
 	av5gAka.SetRand("00112233445566778899aabbccddeeff")
 	av5gAka.SetAutn("00112233445566778899aabbccddeeff")
-	authCtx.Var5gAuthData = models.UEAuthenticationCtx5gAuthData{
+	authCtx.SetVar5gAuthData(models.UEAuthenticationCtx5gAuthData{
 		Av5gAka: av5gAka,
-	}
+	})
 	ue := &context.AmfUe{
 		GmmLog: zap.NewNop().Sugar(),
 		NASLog: zap.NewNop().Sugar(),
@@ -125,12 +125,12 @@ func TestHandleAuthenticationResponseMissingConfirmationLink(t *testing.T) {
 		{"5G AKA", models.AUTHTYPE__5_G_AKA, func(ue *context.AmfUe) *nasMessage.AuthenticationResponse {
 			// make HRES* match so that the handler proceeds to the AUSF confirmation
 			res := [16]uint8{}
-			rand, err := hex.DecodeString(ue.AuthenticationCtx.Var5gAuthData.Av5gAka.GetRand())
+			rand, err := hex.DecodeString(ue.AuthenticationCtx.GetVar5gAuthData().Av5gAka.GetRand())
 			if err != nil {
 				t.Fatalf("decode RAND: %v", err)
 			}
 			sum := sha256.Sum256(append(rand, res[:]...))
-			ue.AuthenticationCtx.Var5gAuthData.Av5gAka.SetHxresStar(hex.EncodeToString(sum[16:]))
+			ue.AuthenticationCtx.GetVar5gAuthData().Av5gAka.SetHxresStar(hex.EncodeToString(sum[16:]))
 			response := nasMessage.NewAuthenticationResponse(0)
 			response.AuthenticationResponseParameter = nasType.NewAuthenticationResponseParameter(
 				nasMessage.AuthenticationResponseAuthenticationResponseParameterType)
@@ -148,7 +148,7 @@ func TestHandleAuthenticationResponseMissingConfirmationLink(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ue := newAuthenticationUe(tt.authType)
-			ue.AuthenticationCtx.Links = legacyLinks
+			ue.AuthenticationCtx.SetLinks(legacyLinks)
 
 			if err := HandleAuthenticationResponse(ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS, tt.response(ue)); err != nil {
 				t.Fatalf("expected the UE to be rejected without error, got %v", err)
