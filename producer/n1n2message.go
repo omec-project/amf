@@ -117,6 +117,18 @@ func HandleN1N2MessageTransferRequest(request *httpwrapper.Request) *httpwrapper
 //   - problemDetails: if AMF reject the request due to application error, e.g. UE context not found.
 //   - TransferErr: if AMF reject the request due to procedure error, e.g. UE has an ongoing procedure.
 //
+// queuedTransferRequest is the request kept with a transfer that waits for the UE: its JSON data
+// only. The payloads travel as the bytes already read (N1N2Message.N1Msg and N2Info), and the
+// request's multipart file handles are removed by the HTTP handler once the procedure answers,
+// so keeping them would leave the pending message holding closed files.
+func queuedTransferRequest(requestData *models.N1N2MessageTransferReqData) models.N1N2MessageTransferRequest {
+	request := models.NewN1N2MessageTransferRequest()
+	if requestData != nil {
+		request.SetJsonData(*requestData)
+	}
+	return *request
+}
+
 // see TS 29.518 6.1.3.5.3.1 for more details.
 func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	n1n2MessageTransferRequest models.N1N2MessageTransferRequest) (
@@ -143,31 +155,46 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 
 	n2InfoContainer, hasN2InfoContainer := requestData.GetN2InfoContainerOk()
 	n1MessageContainer, hasN1MessageContainer := requestData.GetN1MessageContainerOk()
+	// Both containers are conditional (TS 29.518 clause 6.1.6.2.18), but this AMF has nothing to
+	// transfer without one: it does not implement mtData, and a request with neither would page
+	// an idle UE for an empty transfer whose later delivery assumes a container.
+	if !hasN1MessageContainer && !hasN2InfoContainer {
+		if requestData.HasMtData() {
+			return nil, "", utils.ProblemDetailsNotImplemented("mtData is not supported"), nil
+		}
+		return nil, "", utils.ProblemDetailsMandatoryIeMissing(
+			"Missing IE [N1MessageContainer]/[N2InfoContainer] in N1N2MessageTransferReqData"), nil
+	}
 
+	// Each declared container refers to its binary part, which carries what is transferred
+	// (TS 29.518 clause 6.1.6.2.17, clause 6.1.6.2.15). Without it the AMF would page the UE or
+	// answer 202 for a transfer that fails once the UE responds, so it is rejected up front.
 	var n2Info []byte
 	if hasN2InfoContainer {
-		if binaryDataN2Information := n1n2MessageTransferRequest.GetBinaryDataN2Information(); binaryDataN2Information != nil {
-			binaryN2Info, err := util.ReadAndCleanupBinaryTempFile(binaryDataN2Information)
-			if err != nil {
-				ue.ProducerLog.Errorf("read binaryDataN2Information failed: %+v", err)
-				n2Info = nil
-			} else {
-				n2Info = binaryN2Info
-			}
+		binaryN2Info, err := util.ReadAndCleanupBinaryTempFile(n1n2MessageTransferRequest.GetBinaryDataN2Information())
+		if err != nil {
+			ue.ProducerLog.Errorf("read binaryDataN2Information failed: %+v", err)
+			return nil, "", utils.ProblemDetailsSystemFailure("could not read binaryDataN2Information"), nil
 		}
+		if len(binaryN2Info) == 0 {
+			return nil, "", utils.ProblemDetailsMandatoryIeMissing(
+				"Missing binary part [binaryDataN2Information] for N2InfoContainer"), nil
+		}
+		n2Info = binaryN2Info
 	}
 
 	var n1Msg []byte
 	if hasN1MessageContainer {
-		if binaryDataN1Message := n1n2MessageTransferRequest.GetBinaryDataN1Message(); binaryDataN1Message != nil {
-			binaryN1Msg, err := util.ReadAndCleanupBinaryTempFile(binaryDataN1Message)
-			if err != nil {
-				ue.ProducerLog.Errorf("read binaryDataN1Message failed: %+v", err)
-				n1Msg = nil
-			} else {
-				n1Msg = binaryN1Msg
-			}
+		binaryN1Msg, err := util.ReadAndCleanupBinaryTempFile(n1n2MessageTransferRequest.GetBinaryDataN1Message())
+		if err != nil {
+			ue.ProducerLog.Errorf("read binaryDataN1Message failed: %+v", err)
+			return nil, "", utils.ProblemDetailsSystemFailure("could not read binaryDataN1Message"), nil
 		}
+		if len(binaryN1Msg) == 0 {
+			return nil, "", utils.ProblemDetailsMandatoryIeMissing(
+				"Missing binary part [binaryDataN1Message] for N1MessageContainer"), nil
+		}
+		n1Msg = binaryN1Msg
 	}
 
 	ue.ProducerLog.Debugf(
@@ -204,6 +231,37 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 		switch n2InfoContainer.GetN2InformationClass() {
 		case models.N2INFORMATIONCLASS_SM:
 			ue.ProducerLog.Debugf("receive N2 SM Message (PDU Session ID: %d)", requestData.GetPduSessionId())
+			// Checked before the transfer is forwarded or queued, since both paths dereference them,
+			// and the same as gmm's pendingSmInfo checks on delivery. smInfo is required for
+			// SM-class N2 information (TS 29.518 clause 6.1.6.2.15); n2InfoContent when an SMF
+			// related IE is transferred, which the N2 binary part is (TS 29.518 clause 6.1.6.2.26);
+			// and the S-NSSAI for a PDU Session Resource Setup Request (same clause), whose NGAP
+			// item carries it as mandatory (TS 38.413 clause 9.2.1.1).
+			smInfo, hasSmInfo := n2InfoContainer.GetSmInfoOk()
+			if !hasSmInfo {
+				return nil, "", utils.ProblemDetailsMandatoryIeMissing("Missing IE [SmInfo] in N2InfoContainer"), nil
+			}
+			content, hasContent := smInfo.GetN2InfoContentOk()
+			if !hasContent {
+				return nil, "", utils.ProblemDetailsMandatoryIeMissing("Missing IE [N2InfoContent] in N2SmInformation"), nil
+			}
+			// ngapIeType shall be present for SM N2 information (TS 29.518 clause 6.1.6.2.26). Only
+			// the types this AMF relays are accepted, before the UE is paged for one it couldn't
+			// deliver.
+			ngapIeType, hasNgapIeType := content.GetNgapIeTypeOk()
+			switch {
+			case !hasNgapIeType:
+				return nil, "", utils.ProblemDetailsMandatoryIeMissing("Missing IE [NgapIeType] in N2InfoContent"), nil
+			case *ngapIeType == models.NGAPIETYPE_PDU_RES_SETUP_REQ:
+				if !smInfo.HasSNssai() {
+					return nil, "", utils.ProblemDetailsMandatoryIeMissing("Missing IE [SNssai] in N2SmInformation"), nil
+				}
+			case *ngapIeType == models.NGAPIETYPE_PDU_RES_MOD_REQ, *ngapIeType == models.NGAPIETYPE_PDU_RES_REL_CMD:
+			default:
+				ue.ProducerLog.Warnf("NGAP IE type [%s] is not supported for SmInfo", *ngapIeType)
+				return nil, "", utils.ProblemDetailsWithCause("Not implemented", http.StatusNotImplemented,
+					"NGAP IE type not supported", utils.CauseNotImplemented), nil
+			}
 			if smContext == nil {
 				if smContext, ok = ue.SmContextFindByPDUSessionID(requestData.GetPduSessionId()); !ok {
 					problemDetails = utils.ProblemDetailsContextNotFound("SM context not found")
@@ -217,6 +275,21 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			problemDetails = utils.ProblemDetailsWithCause("Not implemented", http.StatusNotImplemented, "N2 Information type not supported", utils.CauseNotImplemented)
 			return nil, "", problemDetails, nil
 		}
+	}
+
+	// 409: a N2 PDU Session Resource Modify Request or Release Command for a UE in CM-IDLE is
+	// refused with UE_IN_CM_IDLE_STATE (TS 29.518 clause 5.2.2.3.1.2), not stored for delivery:
+	// the stored-message delivery forwards setup requests only. Checked before an ongoing paging
+	// is preempted below, so a refused request leaves that paging and its T3513 alone.
+	// The Ok getters are nil-safe, so an absent N2InfoContainer, SmInfo or N2InfoContent
+	// gives an empty NGAP IE type here.
+	idleSmInfo, _ := n2InfoContainer.GetSmInfoOk()
+	idleN2InfoContent, _ := idleSmInfo.GetN2InfoContentOk()
+	if idleNgapIeType := idleN2InfoContent.GetNgapIeType(); n2Info != nil && !ue.HasLiveRanConnection(anType) &&
+		(idleNgapIeType == models.NGAPIETYPE_PDU_RES_MOD_REQ || idleNgapIeType == models.NGAPIETYPE_PDU_RES_REL_CMD) {
+		probDetails := utils.ProblemDetailsWithCause("UE in CM-IDLE state", http.StatusConflict, "UE is in CM-IDLE state", utils.CauseUeInCmIdleState)
+		transferErr = models.NewN1N2MessageTransferError(*probDetails)
+		return nil, "", nil, transferErr
 	}
 
 	onGoing := ue.GetOnGoing(anType)
@@ -315,7 +388,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 				// context.StoreContextInDB(ue)
 				return n1n2MessageTransferRspData, "", nil, nil
 			default:
-				ue.ProducerLog.Errorf("NGAP IE Type[%s] is not supported for SmInfo", n2InfoContent.NgapIeType)
+				ue.ProducerLog.Errorf("NGAP IE Type[%s] is not supported for SmInfo", n2InfoContent.GetNgapIeType())
 				problemDetails = utils.ProblemDetailsUnspecified()
 				return nil, "", problemDetails, nil
 			}
@@ -324,16 +397,6 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 
 	// UE is CM-IDLE
 
-	// 409: transfer a N2 PDU Session Resource Release Command to a 5G-AN and if the UE is in CM-IDLE
-	// The Ok getters are nil-safe, so an absent N2InfoContainer, SmInfo or N2InfoContent
-	// gives an empty NGAP IE type here.
-	idleSmInfo, _ := n2InfoContainer.GetSmInfoOk()
-	idleN2InfoContent, _ := idleSmInfo.GetN2InfoContentOk()
-	if n2Info != nil && idleN2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_REL_CMD {
-		probDetails := utils.ProblemDetailsWithCause("UE in CM-IDLE state", http.StatusConflict, "UE is in CM-IDLE state", utils.CauseUeInCmIdleState)
-		transferErr = models.NewN1N2MessageTransferError(*probDetails)
-		return nil, "", nil, transferErr
-	}
 	// 504: the UE in MICO mode or the UE is only registered over Non-3GPP access and its state is CM-IDLE
 	if !ue.State[models.ACCESSTYPE__3_GPP_ACCESS].Is(context.Registered) {
 		probDetails := utils.ProblemDetailsWithCause("UE not reachable", http.StatusGatewayTimeout, "UE is not reachable", utils.CauseUeNotReachable)
@@ -363,7 +426,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 		} else {
 			n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE)
 			message := context.N1N2Message{
-				Request:     n1n2MessageTransferRequest,
+				Request:     queuedTransferRequest(requestData),
 				Status:      n1n2MessageTransferRspData.GetCause(),
 				ResourceUri: locationHeader,
 				N1Msg:       n1Msg,
@@ -418,7 +481,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			} else {
 				n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE)
 				message := context.N1N2Message{
-					Request:     n1n2MessageTransferRequest,
+					Request:     queuedTransferRequest(requestData),
 					Status:      n1n2MessageTransferRspData.GetCause(),
 					ResourceUri: locationHeader,
 					N1Msg:       n1Msg,
@@ -442,7 +505,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			// in subclause 5.2.2.3.1.2 of TS29518
 			n1n2MessageTransferRspData.SetCause(models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE)
 			message := context.N1N2Message{
-				Request:     n1n2MessageTransferRequest,
+				Request:     queuedTransferRequest(requestData),
 				Status:      n1n2MessageTransferRspData.GetCause(),
 				ResourceUri: locationHeader,
 				N1Msg:       n1Msg,

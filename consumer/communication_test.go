@@ -79,6 +79,8 @@ func TestUEContextTransferRequestSendsRegistrationRequestAsMultipart(t *testing.
 		t.Fatal("expected response to be set")
 	}
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedMethod != http.MethodPost {
 		t.Fatalf("expected POST request, got %s", receivedMethod)
 	}
@@ -99,8 +101,9 @@ func TestUEContextTransferRequestSendsRegistrationRequestAsMultipart(t *testing.
 	if !ok {
 		t.Fatal("expected registration request container")
 	}
-	if n1MessageContent := regRequest.GetN1MessageContent(); n1MessageContent.GetContentId() != "n1Msg" {
-		t.Fatalf("expected N1 content id n1Msg, got %s", n1MessageContent.GetContentId())
+	// The reference names the Content-ID the part is sent with (TS 29.571 clause 5.4.4.14).
+	if n1MessageContent := regRequest.GetN1MessageContent(); n1MessageContent.GetContentId() != regRequestContentID {
+		t.Fatalf("expected N1 content id %s, got %s", regRequestContentID, n1MessageContent.GetContentId())
 	}
 	receivedN1Message := receivedTransferRequest.GetBinaryDataN1Message()
 	if receivedN1Message == nil {

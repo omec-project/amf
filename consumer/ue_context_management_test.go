@@ -121,6 +121,8 @@ func TestUeCmRegistrationSendsConfiguredImsVoPs(t *testing.T) {
 			if problemDetails != nil {
 				t.Fatalf("expected no problem details, got %+v", problemDetails)
 			}
+			// Close waits for the handler, which orders its writes before these reads.
+			server.Close()
 			if receivedMethod != http.MethodPut {
 				t.Fatalf("expected PUT request, got %s", receivedMethod)
 			}

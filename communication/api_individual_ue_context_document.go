@@ -23,7 +23,6 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/omec-project/amf/logger"
@@ -32,11 +31,6 @@ import (
 	"github.com/omec-project/openapi/v2/models"
 	"github.com/omec-project/openapi/v2/utils"
 	"github.com/omec-project/util/httpwrapper"
-)
-
-var (
-	applicationJson  string = "application/json"
-	multipartRelated string = "multipart/related"
 )
 
 // Post /ue-contexts/:ueContextId/cancel-relocate
@@ -51,8 +45,33 @@ func HTTPCancelRelocateUEContext(c *gin.Context) {
 // Namf_Communication CreateUEContext service Operation
 func HTTPCreateUEContext(c *gin.Context) {
 	logger.CommLog.Infoln("Handle Put /ue-contexts/:ueContextId")
+	// JsonData is set only from a decoded JSON body or JSON part: left unset, a multipart body
+	// without its JSON part reaches the producer as missing instead of as an empty context.
 	var createUeContextRequest models.CreateUEContextRequest
-	createUeContextRequest.SetJsonData(*models.NewUeContextCreateDataWithDefaults())
+	// The decoder writes each binary part to a temp file, and the procedure reads none of them:
+	// forwarding them to the target RAN is not implemented. They are removed once it has answered.
+	defer func() {
+		removeMultipartTempFiles(
+			createUeContextRequest.GetBinaryDataN2Information(),
+			createUeContextRequest.GetBinaryDataN2InformationExt1(),
+			createUeContextRequest.GetBinaryDataN2InformationExt2(),
+			createUeContextRequest.GetBinaryDataN2InformationExt3(),
+			createUeContextRequest.GetBinaryDataN2InformationExt4(),
+			createUeContextRequest.GetBinaryDataN2InformationExt5(),
+			createUeContextRequest.GetBinaryDataN2InformationExt6(),
+			createUeContextRequest.GetBinaryDataN2InformationExt7(),
+			createUeContextRequest.GetBinaryDataN2InformationExt8(),
+			createUeContextRequest.GetBinaryDataN2InformationExt9(),
+			createUeContextRequest.GetBinaryDataN2InformationExt10(),
+			createUeContextRequest.GetBinaryDataN2InformationExt11(),
+			createUeContextRequest.GetBinaryDataN2InformationExt12(),
+			createUeContextRequest.GetBinaryDataN2InformationExt13(),
+			createUeContextRequest.GetBinaryDataN2InformationExt14(),
+			createUeContextRequest.GetBinaryDataN2InformationExt15(),
+			createUeContextRequest.GetBinaryDataN2InformationExt16(),
+			createUeContextRequest.GetBinaryDataN2InformationExt17(),
+		)
+	}()
 
 	requestBody, err := c.GetRawData()
 	if err != nil {
@@ -62,16 +81,22 @@ func HTTPCreateUEContext(c *gin.Context) {
 		return
 	}
 
+	// Media types are case-insensitive (RFC 9110 section 8.3.1): MediaType returns the media type
+	// in lower case, and Decode accepts the header in any case.
 	contentType := c.GetHeader("Content-Type")
-	s := strings.Split(contentType, ";")
-	switch s[0] {
-	case applicationJson:
-		createUeContextData, _ := createUeContextRequest.GetJsonDataOk()
-		err = openapi.Decode(createUeContextData, requestBody, contentType)
-	case multipartRelated:
-		err = openapi.Decode(&createUeContextRequest, requestBody, contentType)
-	default:
-		err = fmt.Errorf("wrong content type")
+	mediaType, err := openapi.MediaType(contentType)
+	if err == nil {
+		switch mediaType {
+		case openapi.MediaTypeJSON:
+			createUeContextData := models.NewUeContextCreateDataWithDefaults()
+			if err = openapi.Decode(createUeContextData, requestBody, contentType); err == nil {
+				createUeContextRequest.SetJsonData(*createUeContextData)
+			}
+		case openapi.MediaTypeMultipartRelated:
+			err = openapi.Decode(&createUeContextRequest, requestBody, contentType)
+		default:
+			err = fmt.Errorf("wrong content type")
+		}
 	}
 
 	if err != nil {
@@ -231,8 +256,13 @@ func HTTPRelocateUEContext(c *gin.Context) {
 // Namf_Communication UEContextTransfer service Operation
 func HTTPUEContextTransfer(c *gin.Context) {
 	logger.CommLog.Infoln("Handle Post /ue-contexts/:ueContextId/transfer")
+	// JsonData is set only from a decoded JSON body or JSON part, so the producer's
+	// missing-JsonData check sees a multipart body without its JSON part.
 	var ueContextTransferRequest models.UEContextTransferRequest
-	ueContextTransferRequest.SetJsonData(*models.NewUeContextTransferReqDataWithDefaults())
+	// The procedure does not read the N1 message part; its temp file is removed once it has answered.
+	defer func() {
+		removeMultipartTempFiles(ueContextTransferRequest.GetBinaryDataN1Message())
+	}()
 
 	requestBody, err := c.GetRawData()
 	if err != nil {
@@ -242,14 +272,22 @@ func HTTPUEContextTransfer(c *gin.Context) {
 		return
 	}
 
+	// Media types are case-insensitive (RFC 9110 section 8.3.1): MediaType returns the media type
+	// in lower case, and Decode accepts the header in any case.
 	contentType := c.GetHeader("Content-Type")
-	s := strings.Split(contentType, ";")
-	switch s[0] {
-	case applicationJson:
-		ueContextTransferReqData, _ := ueContextTransferRequest.GetJsonDataOk()
-		err = openapi.Decode(ueContextTransferReqData, requestBody, contentType)
-	case multipartRelated:
-		err = openapi.Decode(&ueContextTransferRequest, requestBody, contentType)
+	mediaType, err := openapi.MediaType(contentType)
+	if err == nil {
+		switch mediaType {
+		case openapi.MediaTypeJSON:
+			ueContextTransferReqData := models.NewUeContextTransferReqDataWithDefaults()
+			if err = openapi.Decode(ueContextTransferReqData, requestBody, contentType); err == nil {
+				ueContextTransferRequest.SetJsonData(*ueContextTransferReqData)
+			}
+		case openapi.MediaTypeMultipartRelated:
+			err = openapi.Decode(&ueContextTransferRequest, requestBody, contentType)
+		default:
+			err = fmt.Errorf("wrong content type")
+		}
 	}
 
 	if err != nil {

@@ -192,7 +192,7 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingSnapshotsRegistrationReque
 	smInfo := models.NewN2SmInformation(2)
 	smInfo.SetN2InfoContent(*n2InfoContent)
 	smInfo.SetSNssai(*snssai)
-	n2InfoContainer := models.NewN2InfoContainerWithDefaults()
+	n2InfoContainer := models.NewN2InfoContainer(models.N2INFORMATIONCLASS_SM)
 	n2InfoContainer.SetSmInfo(*smInfo)
 	n1N2MessageTransferReqData := models.NewN1N2MessageTransferReqData()
 	n1N2MessageTransferReqData.SetPduSessionId(2)

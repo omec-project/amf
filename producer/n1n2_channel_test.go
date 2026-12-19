@@ -4,9 +4,12 @@
 package producer
 
 import (
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/omec-project/openapi/v2/models"
+	"github.com/omec-project/openapi/v2/utils"
 	"github.com/omec-project/util/httpwrapper"
 )
 
@@ -29,10 +32,12 @@ func TestN1N2TransferRunsItsProcedureThroughTheChannel(t *testing.T) {
 		t.Fatal("no response")
 		return
 	}
-	// With no N1 or N2 content to send, the procedure answers with a transfer error,
-	// which only it produces.
-	if _, ok := response.Body.(*models.N1N2MessageTransferError); !ok {
-		t.Fatalf("status %d, body %#v: want the transfer procedure's *models.N1N2MessageTransferError",
+	// With neither an N1 nor an N2 container, the procedure rejects the request as a
+	// missing IE naming both containers, which only it produces.
+	problem, ok := response.Body.(*models.ProblemDetails)
+	if !ok || response.Status != http.StatusBadRequest || problem.GetCause() != utils.CauseMandatoryIeMissing ||
+		!strings.Contains(problem.GetDetail(), "[N1MessageContainer]/[N2InfoContainer]") {
+		t.Fatalf("status %d, body %#v: want the transfer procedure's 400 for the missing containers",
 			response.Status, response.Body)
 	}
 }

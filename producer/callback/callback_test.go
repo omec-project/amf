@@ -46,6 +46,8 @@ func TestSendN1N2TransferFailureNotificationUsesExactCallbackURI(t *testing.T) {
 
 	SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedRequestURI != "/n1n2/failure?token=abc" {
 		t.Fatalf("expected exact callback URI path, got %q", receivedRequestURI)
 	}
@@ -88,6 +90,8 @@ func TestSendN1MessageNotifyUsesExactCallbackURI(t *testing.T) {
 
 	SendN1MessageNotify(ue, models.N1MESSAGECLASS_UPDP, []byte{0x01, 0x02, 0x03}, nil)
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedRequestURI != "/n1-message/notify?subscription=7" {
 		t.Fatalf("expected exact callback URI path, got %q", receivedRequestURI)
 	}
@@ -132,6 +136,8 @@ func TestSendAmfStatusChangeNotifyUsesExactCallbackURI(t *testing.T) {
 
 	SendAmfStatusChangeNotify(models.STATUSCHANGE_AMF_UNAVAILABLE, []models.Guami{guami})
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedRequestURI != "/status/change?tracking=1" {
 		t.Fatalf("expected exact callback URI path, got %q", receivedRequestURI)
 	}
