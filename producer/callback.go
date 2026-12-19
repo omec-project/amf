@@ -100,9 +100,10 @@ func SmContextStatusNotifyProcedure(ctx ctxt.Context, guti string, pduSessionID 
 		return problemDetails
 	}
 
-	if smContextStatusNotification.StatusInfo.ResourceStatus == models.RESOURCESTATUS_RELEASED {
-		ue.ProducerLog.Debugf("release PDU Session[%d] (Cause: %s)", pduSessionID,
-			smContextStatusNotification.StatusInfo.Cause)
+	statusInfo, _ := smContextStatusNotification.GetStatusInfoOk()
+	if statusInfo.GetResourceStatus() == models.RESOURCESTATUS_RELEASED {
+		statusCause, _ := statusInfo.GetCauseOk()
+		ue.ProducerLog.Debugf("release PDU Session[%d] (Cause: %s)", pduSessionID, statusCause)
 
 		if smContext.PduSessionIDDuplicated() {
 			ue.ProducerLog.Debugf("resume establishing PDU Session[%d]", pduSessionID)
@@ -120,7 +121,7 @@ func SmContextStatusNotifyProcedure(ctx ctxt.Context, guti string, pduSessionID 
 					snssai = nasconv.SnssaiToModels(smContext.ULNASTransport().SNSSAI)
 				} else {
 					if allowedNssai := ue.GetAllowedNssai(anType); allowedNssai != nil {
-						snssai = allowedNssai[0].AllowedSnssai
+						snssai = allowedNssai[0].GetAllowedSnssai()
 					} else {
 						ue.GmmLog.Errorln("UE doesn't have allowedNssai")
 						return
@@ -133,7 +134,7 @@ func SmContextStatusNotifyProcedure(ctx ctxt.Context, guti string, pduSessionID 
 					if ue.SmfSelectionData != nil {
 						snssaiStr := util.SnssaiModelsToHex(snssai)
 						if snssaiInfo, ok := ue.SmfSelectionData.GetSubscribedSnssaiInfos()[snssaiStr]; ok {
-							for _, dnnInfo := range snssaiInfo.DnnInfos {
+							for _, dnnInfo := range snssaiInfo.GetDnnInfos() {
 								if dnnInfo.GetDefaultDnnIndicator() {
 									dnn = *dnnInfo.GetDnn().String
 								}
@@ -245,10 +246,10 @@ func AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 		return problemDetails
 	}
 
-	ue.AmPolicyAssociation.Triggers = policyUpdate.Triggers
+	ue.AmPolicyAssociation.SetTriggers(policyUpdate.GetTriggers())
 	ue.RequestTriggerLocationChange = false
 
-	for _, trigger := range policyUpdate.Triggers {
+	for _, trigger := range policyUpdate.GetTriggers() {
 		if trigger == models.REQUESTTRIGGER_LOC_CH {
 			ue.RequestTriggerLocationChange = true
 		}
@@ -257,12 +258,12 @@ func AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 		//}
 	}
 
-	if policyUpdate.ServAreaRes != nil {
-		ue.AmPolicyAssociation.ServAreaRes = policyUpdate.ServAreaRes
+	if policyUpdate.HasServAreaRes() {
+		ue.AmPolicyAssociation.SetServAreaRes(policyUpdate.GetServAreaRes())
 	}
 
 	if policyUpdate.GetRfsp() != 0 {
-		ue.AmPolicyAssociation.Rfsp = policyUpdate.Rfsp
+		ue.AmPolicyAssociation.SetRfsp(policyUpdate.GetRfsp())
 	}
 
 	if ue != nil {
@@ -337,7 +338,7 @@ func AmPolicyControlUpdateNotifyTerminateProcedure(ctx ctxt.Context, polAssoID s
 		return problemDetails
 	}
 
-	logger.CallbackLog.Infof("Cause of AM Policy termination[%+v]", terminationNotification.Cause)
+	logger.CallbackLog.Infof("Cause of AM Policy termination[%+v]", terminationNotification.GetCause())
 
 	// use go routine to write response first to ensure the order of the procedure
 	go func() {
@@ -365,26 +366,86 @@ func HandleN1MessageNotify(request *httpwrapper.Request) *httpwrapper.Response {
 	}
 }
 
+// rejectN1MessageNotify removes the N1 message part of a notification that is rejected before
+// that part is read, and returns the rejection.
+func rejectN1MessageNotify(n1MessageNotify models.N1MessageNotifyRequest,
+	problemDetails *models.ProblemDetails,
+) *models.ProblemDetails {
+	if err := util.CleanupBinaryTempFile(n1MessageNotify.GetBinaryDataN1Message()); err != nil {
+		logger.ProducerLog.Warnf("could not remove a rejected N1 message temp file: %+v", err)
+	}
+	return problemDetails
+}
+
 func N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNotifyRequest) *models.ProblemDetails {
 	logger.ProducerLog.Debugf("n1MessageNotify: %+v", n1MessageNotify)
 
 	amfSelf := context.AMF_Self()
 
-	registrationCtxtContainer := n1MessageNotify.JsonData.GetRegistrationCtxtContainer()
+	jsonData, _ := n1MessageNotify.GetJsonDataOk()
+	registrationCtxtContainer := jsonData.GetRegistrationCtxtContainer()
 	if reflect.DeepEqual(registrationCtxtContainer.GetUeContext(), models.UeContext{}) {
-		problemDetails := utils.ProblemDetailsMandatoryIeMissing("Missing IE [UeContext] in RegistrationCtxtContainer")
-		return problemDetails
+		return rejectN1MessageNotify(n1MessageNotify,
+			utils.ProblemDetailsMandatoryIeMissing("Missing IE [UeContext] in RegistrationCtxtContainer"))
 	}
 
-	ran, ok := amfSelf.AmfRanFindByRanID(*registrationCtxtContainer.RanNodeId.Get())
+	// ranNodeId and anN2ApId are mandatory (TS 29.518 clause 6.1.6.2.20), but ranNodeId is
+	// nullable in the model, so a null one is rejected here instead of dereferenced. The model
+	// cannot tell an absent anN2ApId from 0; the HTTP handler rejects an absent one.
+	ranNodeId, _ := registrationCtxtContainer.GetRanNodeIdOk()
+	if ranNodeId == nil {
+		return rejectN1MessageNotify(n1MessageNotify,
+			utils.ProblemDetailsMandatoryIeMissing("Missing IE [RanNodeId] in RegistrationCtxtContainer"))
+	}
+
+	// The registration request is read here rather than by the goroutine, so a notification
+	// without it is refused instead of accepted with 204 and left unprocessed.
+	nasPdu, err := util.ReadAndCleanupBinaryTempFile(n1MessageNotify.GetBinaryDataN1Message())
+	if err != nil {
+		logger.ProducerLog.Errorf("read N1 Message Failed: %+v", err)
+		return utils.ProblemDetailsSystemFailure("could not read binaryDataN1Message")
+	}
+	if len(nasPdu) == 0 {
+		return utils.ProblemDetailsMandatoryIeMissing("Missing binary part [binaryDataN1Message] for N1MessageContainer")
+	}
+
+	ran, ok := amfSelf.AmfRanFindByRanID(*ranNodeId)
 	if !ok {
-		problemDetails := utils.ProblemDetailsMandatoryIeIncorrect(fmt.Sprintf("can not find RAN[RanId: %+v]", *registrationCtxtContainer.RanNodeId.Get()))
-		return problemDetails
+		return utils.ProblemDetailsMandatoryIeIncorrect(fmt.Sprintf("can not find RAN[RanId: %+v]", *ranNodeId))
+	}
+	// Only an existing N2 association is used. Taking a UE forwarded directly at AMF re-allocation
+	// (TS 23.502 clause 4.2.2.2.3, step 7(A)) without one would need this AMF to create it, set
+	// its TAI and attach it atomically: that is not supported, so such a notification is refused.
+	ranUe := ran.RanUeFindByRanUeNgapID(int64(registrationCtxtContainer.GetAnN2ApId()))
+	if ranUe == nil {
+		return utils.ProblemDetailsMandatoryIeIncorrect(fmt.Sprintf("can not find RAN UE[AnN2ApId: %d]",
+			registrationCtxtContainer.GetAnN2ApId()))
+	}
+	// An association that already serves a UE is not handed to a second context: AttachRanUe
+	// would move it without detaching it from the first, leaving both pointing at it. A repeat
+	// notification for the UE it serves is answered as the first one was, with that context.
+	ueContext := registrationCtxtContainer.GetUeContext()
+	if owner := ranUe.GetAmfUe(); owner != nil {
+		if supi := ueContext.GetSupi(); supi != "" && owner.GetSupi() == supi {
+			logger.ProducerLog.Infof("RanUe[AnN2ApId: %d] already serves %s; repeated N1 message notification ignored",
+				registrationCtxtContainer.GetAnN2ApId(), supi)
+			return nil
+		}
+		return utils.ProblemDetailsMandatoryIeIncorrect(fmt.Sprintf("RAN UE[AnN2ApId: %d] already serves another UE",
+			registrationCtxtContainer.GetAnN2ApId()))
 	}
 
 	go func() {
+		// The RanUe may have been released, or attached to a UE, between the checks above and
+		// this goroutine running. Checking again narrows that window but does not close it:
+		// AttachRanUe checks neither.
+		if ranUe.IsRemoved() || ranUe.GetAmfUe() != nil {
+			logger.ProducerLog.Warnf("RanUe[AnN2ApId: %d] released or attached before the N1 message notification was handled",
+				registrationCtxtContainer.GetAnN2ApId())
+			return
+		}
+
 		var amfUe *context.AmfUe
-		ueContext := registrationCtxtContainer.UeContext
 		if ueContext.GetSupi() != "" {
 			amfUe = amfSelf.NewAmfUe(ueContext.GetSupi())
 		} else {
@@ -392,31 +453,24 @@ func N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNotifyRequest) *mo
 		}
 		amfUe.CopyDataFromUeContextModel(ueContext)
 
-		ranUe := ran.RanUeFindByRanUeNgapID(int64(registrationCtxtContainer.AnN2ApId))
-
 		ranUe.Location = registrationCtxtContainer.GetUserLocation()
 		// The setter, not a plain assignment: NewAmfUe has already put this UE in the
 		// UE pool, so an SBI handler can find it and read Location while this
 		// goroutine -- one N1MessageNotifyProcedure spawned -- is writing it.
 		amfUe.SetLocation(registrationCtxtContainer.GetUserLocation())
 		ranUe.UeContextRequest = registrationCtxtContainer.GetUeContextRequest()
-		ranUe.OldAmfName = registrationCtxtContainer.InitialAmfName
+		ranUe.OldAmfName = registrationCtxtContainer.GetInitialAmfName()
 
-		if registrationCtxtContainer.AllowedNssai != nil {
-			allowedNssai := registrationCtxtContainer.AllowedNssai
-			amfUe.SetAllowedNssai(allowedNssai.AccessType, allowedNssai.AllowedSnssaiList)
+		if allowedNssai, ok := registrationCtxtContainer.GetAllowedNssaiOk(); ok {
+			amfUe.SetAllowedNssai(allowedNssai.GetAccessType(), allowedNssai.GetAllowedSnssaiList())
 		}
 
-		if len(registrationCtxtContainer.ConfiguredNssai) > 0 {
-			amfUe.ConfiguredNssai = registrationCtxtContainer.ConfiguredNssai
+		if configuredNssai := registrationCtxtContainer.GetConfiguredNssai(); len(configuredNssai) > 0 {
+			amfUe.ConfiguredNssai = configuredNssai
 		}
 
 		amfUe.AttachRanUe(ranUe)
 
-		nasPdu, err := util.ReadAndCleanupBinaryTempFile(n1MessageNotify.GetBinaryDataN1Message())
-		if err != nil {
-			logger.ProducerLog.Errorf("read N1 Message Failed: %+v", err)
-		}
 		nas.HandleNAS(ctxt.Background(), ranUe, ngapType.ProcedureCodeInitialUEMessage, nasPdu)
 	}()
 	return nil
@@ -438,16 +492,17 @@ func HandleNfSubscriptionStatusNotify(ctx ctxt.Context, request *httpwrapper.Req
 func NfSubscriptionStatusNotifyProcedure(ctx ctxt.Context, notificationData models.NotificationData) *models.ProblemDetails {
 	logger.ProducerLog.Debugf("NfSubscriptionStatusNotify: %+v", notificationData)
 
-	if notificationData.Event == "" || notificationData.NfInstanceUri == "" {
+	nfInstanceUri := notificationData.GetNfInstanceUri()
+	if notificationData.GetEvent() == "" || nfInstanceUri == "" {
 		problemDetails := utils.ProblemDetailsMandatoryIeMissing("Missing IE [Event]/[NfInstanceUri] in NotificationData")
 		return problemDetails
 	}
-	nfInstanceId := notificationData.NfInstanceUri[strings.LastIndex(notificationData.NfInstanceUri, "/")+1:]
+	nfInstanceId := nfInstanceUri[strings.LastIndex(nfInstanceUri, "/")+1:]
 
-	logger.ProducerLog.Infof("Received Subscription Status Notification from NRF: %v", notificationData.Event)
+	logger.ProducerLog.Infof("Received Subscription Status Notification from NRF: %v", notificationData.GetEvent())
 	// If nrf caching is enabled, go ahead and delete the entry from the cache.
 	// This will force the amf to do nf discovery and get the updated nf profile from the nrf.
-	if notificationData.Event == models.NOTIFICATIONEVENTTYPE_NF_DEREGISTERED {
+	if notificationData.GetEvent() == models.NOTIFICATIONEVENTTYPE_NF_DEREGISTERED {
 		if context.AMF_Self().EnableNrfCaching {
 			ok := nrfCache.RemoveNfProfileFromNrfCache(nfInstanceId)
 			logger.ProducerLog.Debugf("nfinstance %v deleted from cache: %v", nfInstanceId, ok)
@@ -475,7 +530,7 @@ func HandleDeregistrationNotification(ctx ctxt.Context, request *httpwrapper.Req
 	logger.ProducerLog.Infoln("handle Deregistration Notification")
 	deregistrationData := request.Body.(models.DeregistrationData)
 
-	switch deregistrationData.DeregReason {
+	switch deregistrationData.GetDeregReason() {
 	case "SUBSCRIPTION_WITHDRAWN":
 		amfSelf := context.AMF_Self()
 		if supi, exists := request.Params["supi"]; exists {

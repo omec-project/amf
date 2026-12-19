@@ -98,10 +98,10 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapType.MobilityRestrict
 	mobilityRestrictionList := ngapType.MobilityRestrictionList{}
 	mobilityRestrictionList.ServingPLMN = ngapconv.PlmnIdToNgap(ue.PlmnId)
 
-	if ue.AccessAndMobilitySubscriptionData != nil && len(ue.AccessAndMobilitySubscriptionData.RatRestrictions) > 0 {
+	if ue.AccessAndMobilitySubscriptionData != nil && len(ue.AccessAndMobilitySubscriptionData.GetRatRestrictions()) > 0 {
 		mobilityRestrictionList.RATRestrictions = new(ngapType.RATRestrictions)
 		ratRestrictions := mobilityRestrictionList.RATRestrictions
-		for _, ratType := range ue.AccessAndMobilitySubscriptionData.RatRestrictions {
+		for _, ratType := range ue.AccessAndMobilitySubscriptionData.GetRatRestrictions() {
 			item := ngapType.RATRestrictionsItem{}
 			item.PLMNIdentity = ngapconv.PlmnIdToNgap(ue.PlmnId)
 			item.RATRestrictionInformation = ngapconv.RATRestrictionInformationToNgap(ratType)
@@ -109,13 +109,13 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapType.MobilityRestrict
 		}
 	}
 
-	if ue.AccessAndMobilitySubscriptionData != nil && len(ue.AccessAndMobilitySubscriptionData.ForbiddenAreas) > 0 {
+	if ue.AccessAndMobilitySubscriptionData != nil && len(ue.AccessAndMobilitySubscriptionData.GetForbiddenAreas()) > 0 {
 		mobilityRestrictionList.ForbiddenAreaInformation = new(ngapType.ForbiddenAreaInformation)
 		forbiddenAreaInformation := mobilityRestrictionList.ForbiddenAreaInformation
-		for _, info := range ue.AccessAndMobilitySubscriptionData.ForbiddenAreas {
+		for _, info := range ue.AccessAndMobilitySubscriptionData.GetForbiddenAreas() {
 			item := ngapType.ForbiddenAreaInformationItem{}
 			item.PLMNIdentity = ngapconv.PlmnIdToNgap(ue.PlmnId)
-			for _, tac := range info.Tacs {
+			for _, tac := range info.GetTacs() {
 				tacBytes, err := hex.DecodeString(tac)
 				if err != nil {
 					logger.NgapLog.Errorf(
@@ -135,9 +135,10 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapType.MobilityRestrict
 
 		item := ngapType.ServiceAreaInformationItem{}
 		item.PLMNIdentity = ngapconv.PlmnIdToNgap(ue.PlmnId)
+		servAreaRes, _ := ue.AmPolicyAssociation.GetServAreaResOk()
 		var tacList []ngapType.TAC
-		for _, area := range ue.AmPolicyAssociation.ServAreaRes.Areas {
-			for _, tac := range area.Tacs {
+		for _, area := range servAreaRes.GetAreas() {
+			for _, tac := range area.GetTacs() {
 				tacBytes, err := hex.DecodeString(tac)
 				if err != nil {
 					logger.NgapLog.Errorf(
@@ -148,7 +149,7 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapType.MobilityRestrict
 				tacList = append(tacList, tacNgap)
 			}
 		}
-		if ue.AmPolicyAssociation.ServAreaRes.GetRestrictionType() == models.RESTRICTIONTYPE_ALLOWED_AREAS {
+		if servAreaRes.GetRestrictionType() == models.RESTRICTIONTYPE_ALLOWED_AREAS {
 			item.AllowedTACs = new(ngapType.AllowedTACs)
 			item.AllowedTACs.List = append(item.AllowedTACs.List, tacList...)
 		} else {
@@ -163,12 +164,10 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapType.MobilityRestrict
 func BuildUnavailableGUAMIList(guamiList []models.Guami) (unavailableGUAMIList ngapType.UnavailableGUAMIList) {
 	for _, guami := range guamiList {
 		item := ngapType.UnavailableGUAMIItem{}
-		plmnId := models.PlmnId{
-			Mcc: guami.PlmnId.GetMcc(),
-			Mnc: guami.PlmnId.GetMnc(),
-		}
+		guamiPlmn := guami.GetPlmnId()
+		plmnId := *models.NewPlmnId(guamiPlmn.GetMcc(), guamiPlmn.GetMnc())
 		item.GUAMI.PLMNIdentity = ngapconv.PlmnIdToNgap(plmnId)
-		regionId, setId, ptrId := ngapConvert.AmfIdToNgap(guami.AmfId)
+		regionId, setId, ptrId := ngapConvert.AmfIdToNgap(guami.GetAmfId())
 		item.GUAMI.AMFRegionID.Value = regionId
 		item.GUAMI.AMFSetID.Value = setId
 		item.GUAMI.AMFPointer.Value = ptrId

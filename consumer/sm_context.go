@@ -60,7 +60,7 @@ func setAltSmfProfile(smCtxt *amf_context.SmContext) error {
 	var altSmfInst []models.NFProfileDiscovery
 	// iterate over nf instances to ignore failed NF
 	for _, inst := range smCtxt.SmfProfiles {
-		if inst.NfInstanceId != ignoreSmfId {
+		if inst.GetNfInstanceId() != ignoreSmfId {
 			altSmfInst = append(altSmfInst, inst)
 		}
 	}
@@ -69,7 +69,7 @@ func setAltSmfProfile(smCtxt *amf_context.SmContext) error {
 		smCtxt.SmfProfiles = altSmfInst
 		nfProfile := altSmfInst[0]
 		smfUri := util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NSMF_PDUSESSION, models.NFSERVICESTATUS_REGISTERED)
-		smCtxt.SetSmfID(nfProfile.NfInstanceId)
+		smCtxt.SetSmfID(nfProfile.GetNfInstanceId())
 		smCtxt.SetSmfUri(smfUri)
 		return nil
 	}
@@ -87,7 +87,7 @@ func SelectSmf(
 	var smfUri string
 
 	ue.GmmLog.Infof("Select SMF [snssai: %+v, dnn: %s]", snssai, dnn)
-	if snssai.Sst == 0 || dnn == "" {
+	if snssai.GetSst() == 0 || dnn == "" {
 		return nil, nasMessage.Cause5GMMPayloadWasNotForwarded, fmt.Errorf("invalid SNSSAI or DNN parameters")
 	}
 
@@ -116,7 +116,7 @@ func SelectSmf(
 			err = fmt.Errorf("NSSelection Get Failed Problem[%+v]", problemDetails)
 			return nil, nasMessage.Cause5GMMPayloadWasNotForwarded, err
 		}
-		nsiInformation = response.NsiInformation
+		nsiInformation, _ = response.GetNsiInformationOk()
 	}
 
 	smContext := amf_context.NewSmContext(pduSessionID)
@@ -128,7 +128,7 @@ func SelectSmf(
 		ue.GmmLog.Warnf("nsiInformation is still nil, use default NRF[%s]", nrfUri)
 	} else {
 		smContext.SetNsInstance(nsiInformation.GetNsiId())
-		nrfApiUri, err := url.Parse(nsiInformation.NrfId)
+		nrfApiUri, err := url.Parse(nsiInformation.GetNrfId())
 		if err != nil {
 			ue.GmmLog.Errorf("Parse NRF URI error, use default NRF[%s]", nrfUri)
 		} else {
@@ -152,7 +152,7 @@ func SelectSmf(
 	if err != nil {
 		return nil, nasMessage.Cause5GMMPayloadWasNotForwarded, err
 	}
-	if len(result.NfInstances) == 0 && amf_context.AMF_Self().EnableNrfCaching {
+	if len(result.GetNfInstances()) == 0 && amf_context.AMF_Self().EnableNrfCaching {
 		ue.GmmLog.Warnf("SMF discovery via NRF cache returned no instances, retrying direct NRF query")
 		directResult, directErr := SendNfDiscoveryToNrf(ctx, nrfUri, models.NFTYPE_SMF, models.NFTYPE_AMF, configureSearchSMFRequest)
 		if directErr != nil {
@@ -162,18 +162,18 @@ func SelectSmf(
 		}
 	}
 
-	if len(result.NfInstances) == 0 {
+	if len(result.GetNfInstances()) == 0 {
 		err = fmt.Errorf("DNN[%s] is not supported or not subscribed in the slice[Snssai: %+v]", dnn, snssai)
 		return nil, nasMessage.Cause5GMMDNNNotSupportedOrNotSubscribedInTheSlice, err
 	}
 
 	// select the first SMF, TODO: select base on other info
-	smContext.SmfProfiles = result.NfInstances
-	smfNum := len(result.NfInstances)
+	smContext.SmfProfiles = result.GetNfInstances()
+	smfNum := len(result.GetNfInstances())
 	servingSmfIndex := getServingSmfIndex(smfNum)
-	nfProfile := result.NfInstances[servingSmfIndex]
+	nfProfile := result.GetNfInstances()[servingSmfIndex]
 	smfUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NSMF_PDUSESSION, models.NFSERVICESTATUS_REGISTERED)
-	smContext.SetSmfID(nfProfile.NfInstanceId)
+	smContext.SetSmfID(nfProfile.GetNfInstanceId())
 	smContext.SetSmfUri(smfUri)
 	return smContext, 0, nil
 }
@@ -232,8 +232,8 @@ func SendCreateSmContextRequest(ctx context.Context, ue *amf_context.AmfUe, smCo
 	if err != nil && httpResponse != nil && httpResponse.StatusCode < http.StatusMultipleChoices {
 		response = models.NewPostSmContexts201Response()
 		if decodeErr := decodeSuccessResponseBody(httpResponse, response); decodeErr == nil {
-			if response.JsonData == nil && postSmContextReponse != nil {
-				response.JsonData = postSmContextReponse
+			if !response.HasJsonData() && postSmContextReponse != nil {
+				response.SetJsonData(*postSmContextReponse)
 			}
 			smContextRef = httpResponse.Header.Get("Location")
 			return response, smContextRef, errorResponse, problemDetail, nil
@@ -243,7 +243,7 @@ func SendCreateSmContextRequest(ctx context.Context, ue *amf_context.AmfUe, smCo
 	if err == nil {
 		response = models.NewPostSmContexts201Response()
 		if postSmContextReponse != nil {
-			response.JsonData = postSmContextReponse
+			response.SetJsonData(*postSmContextReponse)
 		}
 		if httpResponse != nil {
 			smContextRef = httpResponse.Header.Get("Location")
@@ -302,17 +302,20 @@ func buildCreateSmContextRequest(ue *amf_context.AmfUe, smContext *amf_context.S
 	// twice could serve an Mcc and an Mnc from different locations.
 	tai := ue.GetTai()
 	ratType := ue.GetRatType()
-	if tai.PlmnId.GetMcc() != "" && tai.PlmnId.GetMnc() != "" {
-		smContextCreateData.ServingNetwork.SetMcc(tai.PlmnId.GetMcc())
-		smContextCreateData.ServingNetwork.SetMnc(tai.PlmnId.GetMnc())
+	if taiPlmnId := tai.GetPlmnId(); taiPlmnId.GetMcc() != "" && taiPlmnId.GetMnc() != "" {
+		servingNetwork := smContextCreateData.GetServingNetwork()
+		servingNetwork.SetMcc(taiPlmnId.GetMcc())
+		servingNetwork.SetMnc(taiPlmnId.GetMnc())
+		smContextCreateData.SetServingNetwork(servingNetwork)
 	} else {
-		ue.GmmLog.Warnf("tai is not received from Serving Network, Serving Plmn [Mcc %s, Mnc: %s] is taken from Guami List", context.ServedGuamiList[0].PlmnId.GetMcc(), context.ServedGuamiList[0].PlmnId.GetMnc())
-		smContextCreateData.SetServingNetwork(context.ServedGuamiList[0].PlmnId)
+		guamiPlmnId := context.ServedGuamiList[0].GetPlmnId()
+		ue.GmmLog.Warnf("tai is not received from Serving Network, Serving Plmn [Mcc %s, Mnc: %s] is taken from Guami List", guamiPlmnId.GetMcc(), guamiPlmnId.GetMnc())
+		smContextCreateData.SetServingNetwork(guamiPlmnId)
 	}
 	if requestType != nil {
 		smContextCreateData.SetRequestType(*requestType)
 	}
-	smContextCreateData.SetN1SmMsg(models.RefToBinaryData{ContentId: n1SmMsgContentId})
+	smContextCreateData.SetN1SmMsg(*models.NewRefToBinaryData(n1SmMsgContentId))
 	smContextCreateData.SetAnType(smContext.AccessType())
 	if ratType != "" {
 		smContextCreateData.SetRatType(ratType)
@@ -424,10 +427,9 @@ func SendUpdateSmContextN2Info(
 ) {
 	updateData := models.SmContextUpdateData{}
 	updateData.SetN2SmInfoType(n2SmType)
-	updateData.N2SmInfo = models.NewRefToBinaryData(n2SmInfoId)
+	updateData.SetN2SmInfo(*models.NewRefToBinaryData(n2SmInfoId))
 	// A copy, not &ue.Location: that field is guarded by identityMu and read from other goroutines.
-	location := ue.GetLocation()
-	updateData.UeLocation = &location
+	updateData.SetUeLocation(ue.GetLocation())
 	return SendUpdateSmContextRequest(ctx, smContext, updateData, nil, N2SmInfo)
 }
 
@@ -441,8 +443,8 @@ func SendUpdateSmContextXnHandover(
 	}
 	updateData := models.SmContextUpdateData{}
 	if n2SmType != "" {
-		updateData.N2SmInfoType = &n2SmType
-		updateData.N2SmInfo = models.NewRefToBinaryData(n2SmInfoId)
+		updateData.SetN2SmInfoType(n2SmType)
+		updateData.SetN2SmInfo(*models.NewRefToBinaryData(n2SmInfoId))
 	}
 	updateData.SetToBeSwitched(true)
 	// A copy, not &ue.Location: that field is guarded by identityMu and read from other goroutines.
@@ -465,7 +467,7 @@ func SendUpdateSmContextXnHandoverFailed(
 	updateData := models.SmContextUpdateData{}
 	if n2SmType != "" {
 		updateData.SetN2SmInfoType(n2SmType)
-		updateData.N2SmInfo = models.NewRefToBinaryData(n2SmInfoId)
+		updateData.SetN2SmInfo(*models.NewRefToBinaryData(n2SmInfoId))
 	}
 	updateData.SetFailedToBeSwitched(true)
 	return SendUpdateSmContextRequest(ctx, smContext, updateData, nil, N2SmInfo)
@@ -481,11 +483,13 @@ func SendUpdateSmContextN2HandoverPreparing(
 ) {
 	updateData := models.SmContextUpdateData{}
 	if n2SmType != "" {
-		updateData.N2SmInfoType = &n2SmType
-		updateData.N2SmInfo = models.NewRefToBinaryData(n2SmInfoId)
+		updateData.SetN2SmInfoType(n2SmType)
+		updateData.SetN2SmInfo(*models.NewRefToBinaryData(n2SmInfoId))
 	}
 	updateData.SetHoState(models.HOSTATE_PREPARING)
-	updateData.TargetId = targetId
+	if targetId != nil {
+		updateData.SetTargetId(*targetId)
+	}
 	// amf changed in same plmn
 	if amfid != "" {
 		updateData.SetTargetServingNfId(amfid)
@@ -501,7 +505,7 @@ func SendUpdateSmContextN2HandoverPrepared(
 	updateData := models.SmContextUpdateData{}
 	if n2SmType != "" {
 		updateData.SetN2SmInfoType(n2SmType)
-		updateData.N2SmInfo = models.NewRefToBinaryData(n2SmInfoId)
+		updateData.SetN2SmInfo(*models.NewRefToBinaryData(n2SmInfoId))
 	}
 	updateData.SetHoState(models.HOSTATE_PREPARED)
 	return SendUpdateSmContextRequest(ctx, smContext, updateData, nil, N2SmInfo)
@@ -516,7 +520,7 @@ func SendUpdateSmContextN2HandoverComplete(
 	updateData.SetHoState(models.HOSTATE_COMPLETED)
 	if amfid != "" {
 		updateData.SetServingNfId(amfid)
-		updateData.SetServingNetwork(guami.PlmnId)
+		updateData.SetServingNetwork(guami.GetPlmnId())
 		updateData.SetGuami(*guami)
 	}
 	if ladn, ok := ue.ServingAMF.LadnPool[smContext.Dnn()]; ok {
@@ -660,13 +664,13 @@ func SendUpdateSmContextRequest(ctx context.Context, smContext *amf_context.SmCo
 	if err == nil {
 		response = models.NewUpdateSmContext200Response()
 		if updateSmContextReponse != nil {
-			response.JsonData = updateSmContextReponse
+			response.SetJsonData(*updateSmContextReponse)
 		}
 	} else if httpResponse != nil && httpResponse.StatusCode < http.StatusMultipleChoices {
 		response = models.NewUpdateSmContext200Response()
 		if decodeErr := decodeSuccessResponseBody(httpResponse, response); decodeErr == nil {
-			if response.JsonData == nil && updateSmContextReponse != nil {
-				response.JsonData = updateSmContextReponse
+			if !response.HasJsonData() && updateSmContextReponse != nil {
+				response.SetJsonData(*updateSmContextReponse)
 			}
 			return response, errorResponse, problemDetail, nil
 		}
@@ -928,7 +932,7 @@ func buildReleaseSmContextRequest(
 	}
 	if n2Info != nil {
 		releaseData.SetN2SmInfoType(n2SmInfoType)
-		releaseData.SetN2SmInfo(models.RefToBinaryData{ContentId: n2SmInfoId})
+		releaseData.SetN2SmInfo(*models.NewRefToBinaryData(n2SmInfoId))
 	}
 	// TODO: other param(ueLocation...)
 	return

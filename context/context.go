@@ -168,9 +168,10 @@ func (context *AMFContext) AllocateGutiToUe(ue *AmfUe) {
 	tmsi := context.TmsiAllocate()
 	ue.SetTmsi(tmsi)
 
-	plmnID := servedGuami.PlmnId.GetMcc() + servedGuami.PlmnId.GetMnc()
+	guamiPlmnID := servedGuami.GetPlmnId()
+	plmnID := guamiPlmnID.GetMcc() + guamiPlmnID.GetMnc()
 	tmsiStr := fmt.Sprintf("%08x", tmsi)
-	ue.SetGuti(plmnID + servedGuami.AmfId + tmsiStr)
+	ue.SetGuti(plmnID + servedGuami.GetAmfId() + tmsiStr)
 }
 
 func (context *AMFContext) ReAllocateGutiToUe(ue *AmfUe) {
@@ -188,9 +189,10 @@ func (context *AMFContext) ReAllocateGutiToUe(ue *AmfUe) {
 	tmsi := context.TmsiAllocate()
 	ue.SetTmsi(tmsi)
 
-	plmnID := servedGuami.PlmnId.GetMcc() + servedGuami.PlmnId.GetMnc()
+	guamiPlmnID := servedGuami.GetPlmnId()
+	plmnID := guamiPlmnID.GetMcc() + guamiPlmnID.GetMnc()
 	tmsiStr := fmt.Sprintf("%08x", tmsi)
-	ue.SetGuti(plmnID + servedGuami.AmfId + tmsiStr)
+	ue.SetGuti(plmnID + servedGuami.GetAmfId() + tmsiStr)
 }
 
 func (context *AMFContext) AllocateRegistrationArea(ue *AmfUe, anType models.AccessType) {
@@ -205,12 +207,12 @@ func (context *AMFContext) AllocateRegistrationArea(ue *AmfUe, anType models.Acc
 	taiList := make([]models.Tai, len(context.SupportTaiLists))
 	copy(taiList, context.SupportTaiLists)
 	for i := range taiList {
-		tmp, err := strconv.ParseUint(taiList[i].Tac, 10, 32)
+		tmp, err := strconv.ParseUint(taiList[i].GetTac(), 10, 32)
 		if err != nil {
 			logger.ContextLog.Errorf("Could not convert TAC to int: %v", err)
 		}
-		taiList[i].Tac = fmt.Sprintf("%06x", tmp)
-		logger.ContextLog.Infof("Supported Tai List in AMF Plmn: %v, Tac: %v", taiList[i].PlmnId, taiList[i].Tac)
+		taiList[i].SetTac(fmt.Sprintf("%06x", tmp))
+		logger.ContextLog.Infof("Supported Tai List in AMF Plmn: %v, Tac: %v", taiList[i].GetPlmnId(), taiList[i].GetTac())
 	}
 	for _, supportTai := range taiList {
 		if reflect.DeepEqual(supportTai, ue.Tai) {
@@ -549,7 +551,7 @@ func (context *AMFContext) DeleteAmfRanId(gnbId string) {
 
 func (context *AMFContext) InPlmnSupportList(snssai models.Snssai) bool {
 	for _, plmnSupportItem := range context.PlmnSupportList {
-		for _, supportSnssai := range plmnSupportItem.SNssaiList {
+		for _, supportSnssai := range plmnSupportItem.GetSNssaiList() {
 			if reflect.DeepEqual(supportSnssai, snssai) {
 				return true
 			}
@@ -691,10 +693,7 @@ func (context *AMFContext) InitNFService(serivceName []string, version string) {
 			ServiceInstanceId: strconv.Itoa(index),
 			ServiceName:       name,
 			Versions: []models.NFServiceVersion{
-				{
-					ApiFullVersion:  version,
-					ApiVersionInUri: versionUri,
-				},
+				*models.NewNFServiceVersion(versionUri, version),
 			},
 			Scheme:          context.UriScheme,
 			NfServiceStatus: models.NFSERVICESTATUS_REGISTERED,
@@ -704,7 +703,7 @@ func (context *AMFContext) InitNFService(serivceName []string, version string) {
 		}
 		nfService.SetApiPrefix(context.GetSbiUri())
 		if registerIPv4 := context.RegisterIPv4Address(); registerIPv4 != "" {
-			nfService.IpEndPoints[0].SetIpv4Address(registerIPv4)
+			nfService.GetIpEndPoints()[0].SetIpv4Address(registerIPv4)
 		} else if fqdn := context.RegisterFQDN(); fqdn != "" {
 			nfService.SetFqdn(fqdn)
 		}
@@ -784,13 +783,8 @@ func ConvertAccessAndMobilityList(newConfig []nfConfigApi.AccessAndMobility) ([]
 	newPlmnSupportItemsMap := make(map[models.PlmnId]map[string]models.Snssai)
 
 	for _, plmnSnssaiTacs := range newConfig {
-		newPlmn := models.PlmnId{
-			Mcc: plmnSnssaiTacs.PlmnId.GetMcc(),
-			Mnc: plmnSnssaiTacs.PlmnId.GetMnc(),
-		}
-		newSnssai := models.Snssai{
-			Sst: plmnSnssaiTacs.Snssai.GetSst(),
-		}
+		newPlmn := *models.NewPlmnId(plmnSnssaiTacs.PlmnId.GetMcc(), plmnSnssaiTacs.PlmnId.GetMnc())
+		newSnssai := *models.NewSnssai(plmnSnssaiTacs.Snssai.GetSst())
 		if plmnSnssaiTacs.Snssai.GetSd() != "" {
 			newSnssai.SetSd(plmnSnssaiTacs.Snssai.GetSd())
 		}
@@ -803,10 +797,7 @@ func ConvertAccessAndMobilityList(newConfig []nfConfigApi.AccessAndMobility) ([]
 			continue
 		}
 		for _, tac := range plmnSnssaiTacs.GetTacs() {
-			newTai := models.Tai{
-				PlmnId: newPlmn,
-				Tac:    tac,
-			}
+			newTai := *models.NewTai(newPlmn, tac)
 			newSupportedTais = append(newSupportedTais, newTai)
 		}
 	}
@@ -823,19 +814,10 @@ func flattenPlmnSnssaiMap(plmnSnssaiMap map[models.PlmnId]map[string]models.Snss
 			snssaiList = append(snssaiList, snssai)
 		}
 		sortSNssaiList(snssaiList)
-		plmnSnssai := models.PlmnSnssai{
-			PlmnId:     plmn,
-			SNssaiList: snssaiList,
-		}
-		plmnSnssaiList = append(plmnSnssaiList, plmnSnssai)
-		newGuami := models.Guami{
-			PlmnId: models.PlmnIdNid{
-				Mcc: plmn.GetMcc(),
-				Mnc: plmn.GetMnc(),
-			},
-			AmfId: factory.AmfConfig.Configuration.AmfId,
-		}
-		newGuamiList = append(newGuamiList, newGuami)
+		plmnSnssai := models.NewPlmnSnssai(plmn, snssaiList)
+		plmnSnssaiList = append(plmnSnssaiList, *plmnSnssai)
+		newGuami := models.NewGuami(*models.NewPlmnIdNid(plmn.GetMcc(), plmn.GetMnc()), factory.AmfConfig.Configuration.AmfId)
+		newGuamiList = append(newGuamiList, *newGuami)
 	}
 	sortPlmnSnssaiList(plmnSnssaiList)
 	sortGuamiList(newGuamiList)
@@ -844,11 +826,12 @@ func flattenPlmnSnssaiMap(plmnSnssaiMap map[models.PlmnId]map[string]models.Snss
 
 func sortPlmnSnssaiList(plmnSnssaiList []models.PlmnSnssai) {
 	sort.Slice(plmnSnssaiList, func(i, j int) bool {
-		if plmnSnssaiList[i].PlmnId.GetMcc() != plmnSnssaiList[j].PlmnId.GetMcc() {
-			return plmnSnssaiList[i].PlmnId.GetMcc() < plmnSnssaiList[j].PlmnId.GetMcc()
+		plmnI, plmnJ := plmnSnssaiList[i].GetPlmnId(), plmnSnssaiList[j].GetPlmnId()
+		if plmnI.GetMcc() != plmnJ.GetMcc() {
+			return plmnI.GetMcc() < plmnJ.GetMcc()
 		}
-		if plmnSnssaiList[i].PlmnId.GetMnc() != plmnSnssaiList[j].PlmnId.GetMnc() {
-			return plmnSnssaiList[i].PlmnId.GetMnc() < plmnSnssaiList[j].PlmnId.GetMnc()
+		if plmnI.GetMnc() != plmnJ.GetMnc() {
+			return plmnI.GetMnc() < plmnJ.GetMnc()
 		}
 		return false
 	})
@@ -876,11 +859,12 @@ func lessSd(a, b string) bool {
 
 func sortGuamiList(guamiList []models.Guami) {
 	sort.Slice(guamiList, func(i, j int) bool {
-		if guamiList[i].PlmnId.GetMcc() != guamiList[j].PlmnId.GetMcc() {
-			return guamiList[i].PlmnId.GetMcc() < guamiList[j].PlmnId.GetMcc()
+		plmnI, plmnJ := guamiList[i].GetPlmnId(), guamiList[j].GetPlmnId()
+		if plmnI.GetMcc() != plmnJ.GetMcc() {
+			return plmnI.GetMcc() < plmnJ.GetMcc()
 		}
-		if guamiList[i].PlmnId.GetMnc() != guamiList[j].PlmnId.GetMnc() {
-			return guamiList[i].PlmnId.GetMnc() < guamiList[j].PlmnId.GetMnc()
+		if plmnI.GetMnc() != plmnJ.GetMnc() {
+			return plmnI.GetMnc() < plmnJ.GetMnc()
 		}
 		return false
 	})

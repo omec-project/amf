@@ -48,19 +48,21 @@ func requestedSnssaiToModels(length uint8, buf []byte) (models.MappingOfSnssai, 
 		return result, fmt.Errorf("S-NSSAI contents length %d exceeds remaining buffer", length)
 	}
 	withSD := func(sst byte, sd []byte) models.Snssai {
-		return models.Snssai{Sst: int32(sst), Sd: new(hex.EncodeToString(sd))}
+		snssai := models.NewSnssai(int32(sst))
+		snssai.SetSd(hex.EncodeToString(sd))
+		return *snssai
 	}
 	switch length {
 	case 0x01:
-		result.SetServingSnssai(models.Snssai{Sst: int32(buf[1])})
+		result.SetServingSnssai(*models.NewSnssai(int32(buf[1])))
 	case 0x02:
-		result.SetServingSnssai(models.Snssai{Sst: int32(buf[1])})
-		result.SetHomeSnssai(models.Snssai{Sst: int32(buf[2])})
+		result.SetServingSnssai(*models.NewSnssai(int32(buf[1])))
+		result.SetHomeSnssai(*models.NewSnssai(int32(buf[2])))
 	case 0x04:
 		result.SetServingSnssai(withSD(buf[1], buf[2:5]))
 	case 0x05:
 		result.SetServingSnssai(withSD(buf[1], buf[2:5]))
-		result.SetHomeSnssai(models.Snssai{Sst: int32(buf[5])})
+		result.SetHomeSnssai(*models.NewSnssai(int32(buf[5])))
 	case 0x08:
 		result.SetServingSnssai(withSD(buf[1], buf[2:5]))
 		result.SetHomeSnssai(withSD(buf[5], buf[6:9]))
@@ -72,7 +74,9 @@ func requestedSnssaiToModels(length uint8, buf []byte) (models.MappingOfSnssai, 
 
 func SnssaiToModels(nasSnssai *nasType.SNSSAI) models.Snssai {
 	sd := nasSnssai.GetSD()
-	return models.Snssai{Sst: int32(nasSnssai.GetSST()), Sd: new(hex.EncodeToString(sd[:]))}
+	snssai := models.NewSnssai(int32(nasSnssai.GetSST()))
+	snssai.SetSd(hex.EncodeToString(sd[:]))
+	return *snssai
 }
 
 func SnssaiToNas(snssai models.Snssai) []uint8 {
@@ -208,8 +212,8 @@ func GutiToString(buf []byte) (models.Guami, string) {
 		return models.Guami{}, ""
 	}
 	plmnID := plmnIDToString(buf[1:4])
-	guami := models.Guami{PlmnId: models.PlmnIdNid{Mcc: plmnID[:3], Mnc: plmnID[3:]}, AmfId: hex.EncodeToString(buf[4:7])}
-	return guami, plmnID + guami.AmfId + hex.EncodeToString(buf[7:])
+	guami := models.NewGuami(*models.NewPlmnIdNid(plmnID[:3], plmnID[3:]), hex.EncodeToString(buf[4:7]))
+	return *guami, plmnID + guami.GetAmfId() + hex.EncodeToString(buf[7:])
 }
 
 func plmnIDToString(buf []byte) string {

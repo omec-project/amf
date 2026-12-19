@@ -35,8 +35,8 @@ func TestPlmnIdStringToModels(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if plmnID.Mcc != tt.wantMcc || plmnID.Mnc != tt.wantMnc {
-				t.Fatalf("expected MCC/MNC %s/%s, got %s/%s", tt.wantMcc, tt.wantMnc, plmnID.Mcc, plmnID.Mnc)
+			if plmnID.GetMcc() != tt.wantMcc || plmnID.GetMnc() != tt.wantMnc {
+				t.Fatalf("expected MCC/MNC %s/%s, got %s/%s", tt.wantMcc, tt.wantMnc, plmnID.GetMcc(), plmnID.GetMnc())
 			}
 		})
 	}
@@ -68,11 +68,11 @@ func FuzzPlmnIdStringToModels(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if len(plmn.Mcc) != 3 || (len(plmn.Mnc) != 2 && len(plmn.Mnc) != 3) {
-			t.Fatalf("PlmnIdStringToModels(%q) = MCC %q MNC %q, want 3-digit MCC and 2-3 digit MNC", plmnId, plmn.Mcc, plmn.Mnc)
+		if len(plmn.GetMcc()) != 3 || (len(plmn.GetMnc()) != 2 && len(plmn.GetMnc()) != 3) {
+			t.Fatalf("PlmnIdStringToModels(%q) = MCC %q MNC %q, want 3-digit MCC and 2-3 digit MNC", plmnId, plmn.GetMcc(), plmn.GetMnc())
 		}
-		if plmn.Mcc+plmn.Mnc != plmnId {
-			t.Fatalf("PlmnIdStringToModels(%q) did not round-trip: %q%q", plmnId, plmn.Mcc, plmn.Mnc)
+		if plmn.GetMcc()+plmn.GetMnc() != plmnId {
+			t.Fatalf("PlmnIdStringToModels(%q) did not round-trip: %q%q", plmnId, plmn.GetMcc(), plmn.GetMnc())
 		}
 	})
 }

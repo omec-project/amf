@@ -61,6 +61,21 @@ func findRanUeByAmfNgapID(ran *context.AmfRan, aMFUENGAPID *ngapType.AMFUENGAPID
 	return context.AMF_Self().RanUeFindByAmfUeNgapID(aMFUENGAPID.Value)
 }
 
+// smContextUpdateErrorCause returns the cause in the SMF's SmContextUpdateError, and whether the
+// response carries one.
+func smContextUpdateErrorCause(resp *models.UpdateSmContext400Response) (string, bool) {
+	errJSON, ok := resp.GetJsonDataOk()
+	if !ok {
+		return "", false
+	}
+	problem := errJSON.GetError()
+	cause, ok := problem.GetCauseOk()
+	if !ok {
+		return "", false
+	}
+	return *cause, true
+}
+
 // recordUnknownSmContext records a RAN message that named a PDU session this AMF holds no SM
 // context for. Every place in this file that reaches that condition comes through here, so that
 // what the AMF does about it is decided once.
@@ -150,12 +165,13 @@ func FetchRanUeContext(ran *context.AmfRan, message *ngapType.NGAPPDU) (*context
 					// <5G-S-TMSI> := <AMF Set ID><AMF Pointer><5G-TMSI>
 					// GUAMI := <MCC><MNC><AMF Region ID><AMF Set ID><AMF Pointer>
 					// 5G-GUTI := <GUAMI><5G-TMSI>
-					tmpReginID, _, _ := ngapConvert.AmfIdToNgap(servedGuami.AmfId)
+					tmpReginID, _, _ := ngapConvert.AmfIdToNgap(servedGuami.GetAmfId())
 					amfID := ngapConvert.AmfIdToModels(tmpReginID, fiveGSTMSI.AMFSetID.Value, fiveGSTMSI.AMFPointer.Value)
 
 					tmsi := hex.EncodeToString(fiveGSTMSI.FiveGTMSI.Value)
 
-					guti := servedGuami.PlmnId.GetMcc() + servedGuami.PlmnId.GetMnc() + amfID + tmsi
+					servedPlmn := servedGuami.GetPlmnId()
+					guti := servedPlmn.GetMcc() + servedPlmn.GetMnc() + amfID + tmsi
 
 					// TODO: invoke Namf_Communication_UEContextTransfer if serving AMF has changed since
 					// last Registration Request procedure
@@ -689,7 +705,7 @@ func HandleNGSetupRequest(ran *context.AmfRan, message *ngapType.NGAPPDU) {
 			capOfSupportTai := cap(ran.SupportedTAList)
 			for j := 0; j < len(supportedTAItem.BroadcastPLMNList.List); j++ {
 				supportedTAI := context.NewSupportedTAI()
-				supportedTAI.Tai.Tac = tac
+				supportedTAI.Tai.SetTac(tac)
 				supportedTAI.RatInformation = ratInformation
 				broadcastPLMNItem := supportedTAItem.BroadcastPLMNList.List[j]
 				plmnId, err := ngapconv.PlmnIdToModels(broadcastPLMNItem.PLMNIdentity)
@@ -698,7 +714,7 @@ func HandleNGSetupRequest(ran *context.AmfRan, message *ngapType.NGAPPDU) {
 					continue
 				}
 				plmnIdCopy := plmnId
-				supportedTAI.Tai.PlmnId = plmnIdCopy
+				supportedTAI.Tai.SetPlmnId(plmnIdCopy)
 				capOfSNssaiList := cap(supportedTAI.SNssaiList)
 				for k := 0; k < len(broadcastPLMNItem.TAISliceSupportList.List); k++ {
 					tAISliceSupportItem := broadcastPLMNItem.TAISliceSupportList.List[k]
@@ -733,8 +749,8 @@ func HandleNGSetupRequest(ran *context.AmfRan, message *ngapType.NGAPPDU) {
 			taiList := make([]models.Tai, len(context.AMF_Self().SupportTaiLists))
 			copy(taiList, context.AMF_Self().SupportTaiLists)
 			for i := range taiList {
-				taiList[i].Tac = util.TACConfigToModels(taiList[i].Tac)
-				ran.Log.Infof("Supported Tai List in AMF Plmn: %v, Tac: 0x%v Tac: %v", taiList[i].PlmnId, taiList[i].Tac, context.AMF_Self().SupportTaiLists[i].Tac)
+				taiList[i].SetTac(util.TACConfigToModels(taiList[i].GetTac()))
+				ran.Log.Infof("Supported Tai List in AMF Plmn: %v, Tac: 0x%v Tac: %v", taiList[i].GetPlmnId(), taiList[i].GetTac(), context.AMF_Self().SupportTaiLists[i].GetTac())
 			}
 
 			for i, tai := range ran.SupportedTAList {
@@ -1171,8 +1187,8 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 					break
 				}
 				plmnIDCopy := plmnID
-				recommendedCell.NgRanCGI.NRCGI.PlmnId = plmnIDCopy
-				recommendedCell.NgRanCGI.NRCGI.NrCellId = ngapConvert.BitStringToHex(&item.NGRANCGI.NRCGI.NRCellIdentity.Value)
+				recommendedCell.NgRanCGI.NRCGI.SetPlmnId(plmnIDCopy)
+				recommendedCell.NgRanCGI.NRCGI.SetNrCellId(ngapConvert.BitStringToHex(&item.NGRANCGI.NRCGI.NRCellIdentity.Value))
 			case ngapType.NGRANCGIPresentEUTRACGI:
 				recommendedCell.NgRanCGI.Present = context.NgRanCgiPresentEUTRACGI
 				recommendedCell.NgRanCGI.EUTRACGI = new(models.Ecgi)
@@ -1183,9 +1199,9 @@ func HandleUEContextReleaseComplete(ctx ctxt.Context, ran *context.AmfRan, messa
 					break
 				}
 				plmnIDCopy := plmnID
-				recommendedCell.NgRanCGI.EUTRACGI.PlmnId = plmnIDCopy
-				recommendedCell.NgRanCGI.EUTRACGI.EutraCellId = ngapConvert.BitStringToHex(
-					&item.NGRANCGI.EUTRACGI.EUTRACellIdentity.Value)
+				recommendedCell.NgRanCGI.EUTRACGI.SetPlmnId(plmnIDCopy)
+				recommendedCell.NgRanCGI.EUTRACGI.SetEutraCellId(ngapConvert.BitStringToHex(
+					&item.NGRANCGI.EUTRACGI.EUTRACellIdentity.Value))
 			}
 
 			if skipRecommendedCell {
@@ -1467,9 +1483,8 @@ func HandlePDUSessionResourceReleaseResponse(ctx ctxt.Context, ran *context.AmfR
 			// TODO: error handling
 			if err != nil {
 				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceReleaseResponse] Error: %+v", err)
-			} else if responseErr != nil && responseErr.JsonData != nil && responseErr.JsonData.Error.Cause != nil {
-				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceReleaseResponse] Error: %+v",
-					responseErr.JsonData.Error.GetCause())
+			} else if cause, ok := smContextUpdateErrorCause(responseErr); ok {
+				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceReleaseResponse] Error: %+v", cause)
 			} else if problemDetail != nil {
 				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceReleaseResponse] Failed: %+v", problemDetail)
 			}
@@ -1769,12 +1784,13 @@ func HandleInitialUEMessage(ctx ctxt.Context, ran *context.AmfRan, message *ngap
 			// <5G-S-TMSI> := <AMF Set ID><AMF Pointer><5G-TMSI>
 			// GUAMI := <MCC><MNC><AMF Region ID><AMF Set ID><AMF Pointer>
 			// 5G-GUTI := <GUAMI><5G-TMSI>
-			tmpReginID, _, _ := ngapConvert.AmfIdToNgap(servedGuami.AmfId)
+			tmpReginID, _, _ := ngapConvert.AmfIdToNgap(servedGuami.GetAmfId())
 			amfID := ngapConvert.AmfIdToModels(tmpReginID, fiveGSTMSI.AMFSetID.Value, fiveGSTMSI.AMFPointer.Value)
 
 			tmsi := hex.EncodeToString(fiveGSTMSI.FiveGTMSI.Value)
 
-			guti := servedGuami.PlmnId.GetMcc() + servedGuami.PlmnId.GetMnc() + amfID + tmsi
+			servedPlmn := servedGuami.GetPlmnId()
+			guti := servedPlmn.GetMcc() + servedPlmn.GetMnc() + amfID + tmsi
 
 			// TODO: invoke Namf_Communication_UEContextTransfer if serving AMF has changed since
 			// last Registration Request procedure
@@ -1957,7 +1973,7 @@ func HandlePDUSessionResourceSetupResponse(ctx ctxt.Context, ran *context.AmfRan
 					ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceSetupResponseTransfer] Error: %+v", err)
 				}
 				// RAN initiated QoS Flow Mobility in subclause 5.2.2.3.7
-				if response != nil && response.BinaryDataN2SmInformation != nil {
+				if response != nil && response.HasBinaryDataN2SmInformation() {
 					// TODO: n2SmInfo send to RAN
 				} else if response == nil {
 					// TODO: error handling
@@ -2302,13 +2318,13 @@ func HandlePDUSessionResourceNotify(ctx ctxt.Context, ran *context.AmfRan, messa
 				}
 			}
 		} else if errResponse != nil {
-			errJSON := errResponse.GetJsonData()
+			errCause, _ := smContextUpdateErrorCause(errResponse)
 			binaryDataN1SmMessage, err1 := util.ReadAndCleanupBinaryTempFile(errResponse.GetBinaryDataN1SmMessage())
 			if err1 != nil {
 				ranUe.Log.Errorf("readAll BinaryDataN1SmMessage failed: %v", err1)
 			}
 			ranUe.Log.Warnf("PDU Session Modification is rejected by SMF[pduSessionId:%d], Error[%s]",
-				pduSessionID, errJSON.Error.GetCause())
+				pduSessionID, errCause)
 			if binaryDataN1SmMessage != nil {
 				gmm_message.SendDLNASTransport(
 					ranUe, ran.AccessType(), nasMessage.PayloadContainerTypeN1SMInfo, binaryDataN1SmMessage, pduSessionID, 0, nil, 0)
@@ -2350,7 +2366,7 @@ func HandlePDUSessionResourceNotify(ctx ctxt.Context, ran *context.AmfRan, messa
 				}
 				BuildAndSendN1N2Msg(ranUe, ran.AccessType(), n1Msg, n2Info, responseData.GetN2SmInfoType(), pduSessionID)
 			} else if errResponse != nil {
-				errJSON := errResponse.JsonData
+				errJSON, _ := errResponse.GetJsonDataOk()
 				binaryDataN1SmMessage, err1 := util.ReadAndCleanupBinaryTempFile(errResponse.GetBinaryDataN1SmMessage())
 				if err1 != nil {
 					ranUe.Log.Errorf("readAll BinaryDataN1SmMessage failed: %v", err1)
@@ -2506,7 +2522,7 @@ func HandlePDUSessionResourceModifyIndication(ctx ctxt.Context, ran *context.Amf
 			ran.Log.Errorf("SendUpdateSmContextN2Info Error: %s", err.Error())
 		}
 
-		if response != nil && response.BinaryDataN2SmInformation != nil {
+		if response != nil && response.HasBinaryDataN2SmInformation() {
 			binaryDataN2SmInformation, err := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
 			if err != nil {
 				ranUe.Log.Errorf("readAll BinaryDataN2SmInformation failed: %v", err)
@@ -2514,7 +2530,7 @@ func HandlePDUSessionResourceModifyIndication(ctx ctxt.Context, ran *context.Amf
 			ngap_message.AppendPDUSessionResourceModifyListModCfm(&pduSessionResourceModifyListModCfm, int64(pduSessionID),
 				binaryDataN2SmInformation)
 		}
-		if errResponse != nil && errResponse.BinaryDataN2SmInformation != nil {
+		if errResponse != nil && errResponse.HasBinaryDataN2SmInformation() {
 			binaryDataN2SmInformation, err := util.ReadAndCleanupBinaryTempFile(errResponse.GetBinaryDataN2SmInformation())
 			if err != nil {
 				ranUe.Log.Errorf("readAll BinaryDataN2SmInformation failed: %v", err)
@@ -2623,7 +2639,7 @@ func HandleInitialContextSetupResponse(ctx ctxt.Context, ran *context.AmfRan, me
 				ranUe.Log.Errorf("SendUpdateSmContextN2Info[PDUSessionResourceSetupResponseTransfer] Error: %+v", err)
 			}
 			// RAN initiated QoS Flow Mobility in subclause 5.2.2.3.7
-			if response != nil && response.BinaryDataN2SmInformation != nil {
+			if response != nil && response.HasBinaryDataN2SmInformation() {
 				// TODO: n2SmInfo send to RAN
 			} else if response == nil {
 				// error handling
@@ -2934,7 +2950,7 @@ func HandleUEContextReleaseRequest(ctx ctxt.Context, ran *context.AmfRan, messag
 				if err != nil {
 					ranUe.Log.Errorf("Send ReleaseSmContextRequest Error[%s]", err.Error())
 				} else if detail != nil {
-					ranUe.Log.Errorf("Send ReleaseSmContextRequeste Error[%s]", detail.Cause)
+					ranUe.Log.Errorf("Send ReleaseSmContextRequeste Error[%s]", detail.GetCause())
 				}
 				return true
 			})
@@ -3997,7 +4013,7 @@ func HandleHandoverRequestAcknowledge(ctx ctxt.Context, ran *context.AmfRan, mes
 				targetUe.Log.Errorf("Send HandoverResourceAllocationUnsuccessfulTransfer error: %v", err)
 			}
 			if problemDetails != nil {
-				targetUe.Log.Warnf("ProblemDetails[status: %d, Cause: %s]", problemDetails.Status, problemDetails.Cause)
+				targetUe.Log.Warnf("ProblemDetails[status: %d, Cause: %s]", problemDetails.GetStatus(), problemDetails.GetCause())
 			}
 		}
 	}
@@ -4455,10 +4471,7 @@ func HandleHandoverRequired(ctx ctxt.Context, ran *context.AmfRan, message *ngap
 			return
 		}
 		ranNodeId := models.NewNullableGlobalRanNodeId(&targetRanNodeId)
-		targetId := models.NgRanTargetId{
-			RanNodeId: *ranNodeId,
-			Tai:       tai,
-		}
+		targetId := models.NewNgRanTargetId(*ranNodeId, tai)
 		var pduSessionReqList ngapType.PDUSessionResourceSetupListHOReq
 		for _, pDUSessionResourceHoItem := range pDUSessionResourceListHORqd.List {
 			pduSessionId := int32(pDUSessionResourceHoItem.PDUSessionID.Value)
@@ -4469,7 +4482,7 @@ func HandleHandoverRequired(ctx ctxt.Context, ran *context.AmfRan, message *ngap
 			}
 
 			response, _, _, err := consumer.SendUpdateSmContextN2HandoverPreparing(ctx, amfUe, smContext,
-				models.N2SMINFOTYPE_HANDOVER_REQUIRED, pDUSessionResourceHoItem.HandoverRequiredTransfer, "", &targetId)
+				models.N2SMINFOTYPE_HANDOVER_REQUIRED, pDUSessionResourceHoItem.HandoverRequiredTransfer, "", targetId)
 			if err != nil {
 				sourceUe.Log.Errorf("consumer.SendUpdateSmContextN2HandoverPreparing Error: %+v", err)
 			}
@@ -4881,7 +4894,7 @@ func HandleRanConfigurationUpdate(ran *context.AmfRan, message *ngapType.NGAPPDU
 			capOfSupportTai := cap(candidateTAList)
 			for j := 0; j < len(supportedTAItem.BroadcastPLMNList.List); j++ {
 				supportedTAI := context.NewSupportedTAI()
-				supportedTAI.Tai.Tac = tac
+				supportedTAI.Tai.SetTac(tac)
 				supportedTAI.RatInformation = ratInformation
 				broadcastPLMNItem := supportedTAItem.BroadcastPLMNList.List[j]
 				plmnId, err := ngapconv.PlmnIdToModels(broadcastPLMNItem.PLMNIdentity)
@@ -4890,7 +4903,7 @@ func HandleRanConfigurationUpdate(ran *context.AmfRan, message *ngapType.NGAPPDU
 					continue
 				}
 				plmnIdCopy := plmnId
-				supportedTAI.Tai.PlmnId = plmnIdCopy
+				supportedTAI.Tai.SetPlmnId(plmnIdCopy)
 				capOfSNssaiList := cap(supportedTAI.SNssaiList)
 				for k := 0; k < len(broadcastPLMNItem.TAISliceSupportList.List); k++ {
 					tAISliceSupportItem := broadcastPLMNItem.TAISliceSupportList.List[k]
@@ -4925,8 +4938,8 @@ func HandleRanConfigurationUpdate(ran *context.AmfRan, message *ngapType.NGAPPDU
 			taiList := make([]models.Tai, len(context.AMF_Self().SupportTaiLists))
 			copy(taiList, context.AMF_Self().SupportTaiLists)
 			for i := range taiList {
-				taiList[i].Tac = util.TACConfigToModels(taiList[i].Tac)
-				ran.Log.Infof("Supported Tai List in AMF Plmn: %v, Tac: %v", taiList[i].PlmnId, taiList[i].Tac)
+				taiList[i].SetTac(util.TACConfigToModels(taiList[i].GetTac()))
+				ran.Log.Infof("Supported Tai List in AMF Plmn: %v, Tac: %v", taiList[i].GetPlmnId(), taiList[i].GetTac())
 			}
 			for i, tai := range candidateTAList {
 				if context.InTaiList(tai.Tai, taiList) {
@@ -5025,8 +5038,8 @@ func HandleUplinkRanConfigurationTransfer(ran *context.AmfRan, message *ngapType
 		}
 
 		// GNbId is only set for a Global gNB ID; ng-eNB and N3IWF targets leave it nil.
-		if targetRanNodeID.GNbId != nil && targetRanNodeID.GNbId.GNBValue != "" {
-			ran.Log.Debugf("targerRanID [%s]", targetRanNodeID.GNbId.GNBValue)
+		if gnbID, ok := targetRanNodeID.GetGNbIdOk(); ok && gnbID.GetGNBValue() != "" {
+			ran.Log.Debugf("targerRanID [%s]", gnbID.GetGNBValue())
 		}
 
 		aMFSelf := context.AMF_Self()

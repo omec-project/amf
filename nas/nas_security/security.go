@@ -100,11 +100,12 @@ func StmsiToGuti(buf [7]byte) (guti string) {
 	amfSelf := context.AMF_Self()
 	servedGuami := amfSelf.ServedGuamiList[0]
 
-	tmpReginID := servedGuami.AmfId[:2]
+	tmpReginID := servedGuami.GetAmfId()[:2]
 	amfID := hex.EncodeToString(buf[1:3])
 	tmsi5G := hex.EncodeToString(buf[3:])
 
-	guti = servedGuami.PlmnId.GetMcc() + servedGuami.PlmnId.GetMnc() + tmpReginID + amfID + tmsi5G
+	plmnID := servedGuami.GetPlmnId()
+	guti = plmnID.GetMcc() + plmnID.GetMnc() + tmpReginID + amfID + tmsi5G
 
 	return
 }

@@ -25,7 +25,7 @@ func observeLocationUpdates(t *testing.T) map[*context.AmfUe][]string {
 	reportLocationUpdate = func(ue *context.AmfUe) {
 		cell := ""
 		if location := ue.IdentitySnapshot().NrLocation; location != nil {
-			cell = location.Ncgi.NrCellId
+			cell = location.Ncgi.GetNrCellId()
 		}
 		seen[ue] = append(seen[ue], cell)
 	}

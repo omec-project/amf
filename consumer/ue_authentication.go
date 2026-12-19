@@ -25,8 +25,8 @@ import (
 )
 
 func servingNetworkPlmnID(ue *amfContext.AmfUe, servedGuami models.Guami) *models.PlmnIdNid {
-	if ue.Tai.PlmnId.GetMcc() != "" && ue.Tai.PlmnId.GetMnc() != "" {
-		return models.NewPlmnIdNid(ue.Tai.PlmnId.GetMcc(), ue.Tai.PlmnId.GetMnc())
+	if taiPlmnId := ue.Tai.GetPlmnId(); taiPlmnId.GetMcc() != "" && taiPlmnId.GetMnc() != "" {
+		return models.NewPlmnIdNid(taiPlmnId.GetMcc(), taiPlmnId.GetMnc())
 	}
 
 	ue.GmmLog.Warnf(
@@ -147,7 +147,7 @@ func ausfRootUri(links map[string]models.LinksValueSchema, specKey string) (stri
 func SendAuth5gAkaConfirmRequest(ctx context.Context, ue *amfContext.AmfUe, resStar string) (
 	*models.ConfirmationDataResponse, *models.ProblemDetails, error,
 ) {
-	ausfUri, err := ausfRootUri(ue.AuthenticationCtx.Links, LinkKey5gAka)
+	ausfUri, err := ausfRootUri(ue.AuthenticationCtx.GetLinks(), LinkKey5gAka)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -208,7 +208,7 @@ func SendAuth5gAkaConfirmRequest(ctx context.Context, ue *amfContext.AmfUe, resS
 func SendEapAuthConfirmRequest(ctx context.Context, ue *amfContext.AmfUe, eapMsg nasType.EAPMessage) (
 	response *models.EapSession, problemDetails *models.ProblemDetails, err1 error,
 ) {
-	ausfUri, err := ausfRootUri(ue.AuthenticationCtx.Links, LinkKeyEapSession)
+	ausfUri, err := ausfRootUri(ue.AuthenticationCtx.GetLinks(), LinkKeyEapSession)
 	if err != nil {
 		logger.ConsumerLog.Errorf("AUSF confirmation URI failed: %+v", err)
 		return nil, nil, err

@@ -8,6 +8,7 @@ package producer
 import (
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/logger"
@@ -40,18 +41,18 @@ func AMFStatusChangeSubscribeProcedure(subscriptionDataReq models.SubscriptionDa
 ) {
 	amfSelf := context.AMF_Self()
 
-	for _, guami := range subscriptionDataReq.GuamiList {
+	for _, guami := range subscriptionDataReq.GetGuamiList() {
 		for _, servedGumi := range amfSelf.ServedGuamiList {
 			if reflect.DeepEqual(guami, servedGumi) {
 				// AMF status is available
-				subscriptionDataRsp.GuamiList = append(subscriptionDataRsp.GuamiList, guami)
+				subscriptionDataRsp.SetGuamiList(append(subscriptionDataRsp.GetGuamiList(), guami))
 			}
 		}
 	}
 
-	if subscriptionDataRsp.GuamiList != nil {
+	if subscriptionDataRsp.GetGuamiList() != nil {
 		newSubscriptionID := amfSelf.NewAMFStatusSubscription(subscriptionDataReq)
-		locationHeader = subscriptionDataReq.AmfStatusUri + "/" + newSubscriptionID
+		locationHeader = subscriptionDataReq.GetAmfStatusUri() + "/" + newSubscriptionID
 		logger.CommLog.Infof("new AMF Status Subscription[%s]", newSubscriptionID)
 		return
 	} else {
@@ -112,12 +113,14 @@ func AMFStatusChangeSubscribeModifyProcedure(subscriptionID string, subscription
 	} else {
 		logger.CommLog.Debugf("Modify AMF status subscription[%s]", subscriptionID)
 
-		currentSubscriptionData.GuamiList = currentSubscriptionData.GuamiList[:0]
+		// A new list rather than the stored one resliced: the stored value shares its backing
+		// array with what SendAmfStatusChangeNotify may be reading.
+		currentSubscriptionData.SetGuamiList(slices.Clone(subscriptionData.GetGuamiList()))
+		currentSubscriptionData.SetAmfStatusUri(subscriptionData.GetAmfStatusUri())
 
-		currentSubscriptionData.GuamiList = append(currentSubscriptionData.GuamiList, subscriptionData.GuamiList...)
-		currentSubscriptionData.AmfStatusUri = subscriptionData.AmfStatusUri
-
-		amfSelf.AMFStatusSubscriptions.Store(subscriptionID, currentSubscriptionData)
+		// Stored by value, like NewAMFStatusSubscription does: FindAMFStatusSubscription and
+		// SendAmfStatusChangeNotify assert models.SubscriptionDataAmf, not a pointer.
+		amfSelf.AMFStatusSubscriptions.Store(subscriptionID, *currentSubscriptionData)
 		return currentSubscriptionData, nil
 	}
 }

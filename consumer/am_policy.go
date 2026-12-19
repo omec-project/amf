@@ -56,7 +56,9 @@ func AMPolicyControlCreate(ctx context.Context, ue *amf_context.AmfUe, anType mo
 	}
 
 	if ue.AccessAndMobilitySubscriptionData != nil {
-		policyAssociationRequest.Rfsp = ue.AccessAndMobilitySubscriptionData.RfspIndex.Get()
+		if rfsp, _ := ue.AccessAndMobilitySubscriptionData.GetRfspIndexOk(); rfsp != nil {
+			policyAssociationRequest.SetRfsp(*rfsp)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -92,15 +94,13 @@ func AMPolicyControlCreate(ctx context.Context, ue *amf_context.AmfUe, anType mo
 		ue.PolicyAssociationId = match[1]
 		ue.AmPolicyAssociation = res
 
-		if res.Triggers != nil {
-			for _, trigger := range res.Triggers {
-				if trigger == models.REQUESTTRIGGER_LOC_CH {
-					ue.RequestTriggerLocationChange = true
-				}
-				//if trigger == models.REQUESTTRIGGER_PRA_CH {
-				// TODO: Presence Reporting Area handling (TS 23.503 6.1.2.5, TS 23.501 5.6.11)
-				//}
+		for _, trigger := range res.GetTriggers() {
+			if trigger == models.REQUESTTRIGGER_LOC_CH {
+				ue.RequestTriggerLocationChange = true
 			}
+			//if trigger == models.REQUESTTRIGGER_PRA_CH {
+			// TODO: Presence Reporting Area handling (TS 23.503 6.1.2.5, TS 23.501 5.6.11)
+			//}
 		}
 
 		logger.ConsumerLog.Debugf("UE AM Policy Association ID: %s", ue.PolicyAssociationId)
@@ -155,15 +155,15 @@ func AMPolicyControlUpdate(ctx context.Context, ue *amf_context.AmfUe, updateReq
 		}()
 	}
 	if localErr == nil {
-		if res.ServAreaRes != nil {
-			ue.AmPolicyAssociation.ServAreaRes = res.ServAreaRes
+		if servAreaRes, ok := res.GetServAreaResOk(); ok {
+			ue.AmPolicyAssociation.SetServAreaRes(*servAreaRes)
 		}
 		if res.GetRfsp() != 0 {
-			ue.AmPolicyAssociation.Rfsp = res.Rfsp
+			ue.AmPolicyAssociation.SetRfsp(res.GetRfsp())
 		}
-		ue.AmPolicyAssociation.Triggers = res.Triggers
+		ue.AmPolicyAssociation.SetTriggers(res.GetTriggers())
 		ue.RequestTriggerLocationChange = false
-		for _, trigger := range res.Triggers {
+		for _, trigger := range res.GetTriggers() {
 			if trigger == models.REQUESTTRIGGER_LOC_CH {
 				ue.RequestTriggerLocationChange = true
 			}

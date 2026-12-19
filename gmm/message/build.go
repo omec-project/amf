@@ -30,16 +30,16 @@ func ExtractAv5gAka(authCtx *models.UEAuthenticationCtx) (*models.Av5gAka, error
 		return nil, fmt.Errorf("ue authentication context is nil")
 	}
 
-	if authCtx.Var5gAuthData.Av5gAka != nil {
-		return authCtx.Var5gAuthData.Av5gAka, nil
+	if authData := authCtx.GetVar5gAuthData(); authData.Av5gAka != nil {
+		return authData.Av5gAka, nil
 	}
 
 	// Keep compatibility with older payload shapes that were decoded into maps.
 	var av5gAka models.Av5gAka
-	if err := mapstructure.Decode(authCtx.Var5gAuthData, &av5gAka); err != nil {
+	if err := mapstructure.Decode(authCtx.GetVar5gAuthData(), &av5gAka); err != nil {
 		return nil, fmt.Errorf("Var5gAuthData Convert Type Error: %w", err)
 	}
-	if av5gAka.Rand == "" || av5gAka.Autn == "" {
+	if av5gAka.GetRand() == "" || av5gAka.GetAutn() == "" {
 		return nil, fmt.Errorf("5gAuthData does not contain a 5G AKA vector")
 	}
 
@@ -188,7 +188,7 @@ func BuildAuthenticationRequest(ue *context.AmfUe) ([]byte, error) {
 			return nil, err
 		}
 
-		rand, err := hex.DecodeString(av5gAka.Rand)
+		rand, err := hex.DecodeString(av5gAka.GetRand())
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +199,7 @@ func BuildAuthenticationRequest(ue *context.AmfUe) ([]byte, error) {
 		copy(tmpArray[:], rand)
 		authenticationRequest.SetRANDValue(tmpArray)
 
-		autn, err := hex.DecodeString(av5gAka.Autn)
+		autn, err := hex.DecodeString(av5gAka.GetAutn())
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +211,7 @@ func BuildAuthenticationRequest(ue *context.AmfUe) ([]byte, error) {
 		copy(tmpArray[:], autn)
 		authenticationRequest.SetAUTN(tmpArray)
 	case models.AUTHTYPE_EAP_AKA_PRIME:
-		if ue.AuthenticationCtx == nil || ue.AuthenticationCtx.Var5gAuthData.String == nil {
+		if ue.AuthenticationCtx == nil || ue.AuthenticationCtx.GetVar5gAuthData().String == nil {
 			return nil, fmt.Errorf("5gAuthData does not contain an EAP-AKA' payload")
 		}
 		rawEapMsg, err := base64.StdEncoding.DecodeString(*ue.AuthenticationCtx.GetVar5gAuthData().String)
@@ -582,7 +582,7 @@ func BuildRegistrationAccept(
 		registrationAccept.EquivalentPlmns = nasType.NewEquivalentPlmns(nasMessage.RegistrationAcceptEquivalentPlmnsType)
 		var buf []uint8
 		for _, plmnSupportItem := range amfSelf.PlmnSupportList {
-			buf = append(buf, nasconv.PlmnIDToNas(plmnSupportItem.PlmnId)...)
+			buf = append(buf, nasconv.PlmnIDToNas(plmnSupportItem.GetPlmnId())...)
 		}
 		registrationAccept.EquivalentPlmns.SetLen(uint8(len(buf)))
 		copy(registrationAccept.EquivalentPlmns.Octet[:], buf)
@@ -599,7 +599,7 @@ func BuildRegistrationAccept(
 		registrationAccept.AllowedNSSAI = nasType.NewAllowedNSSAI(nasMessage.RegistrationAcceptAllowedNSSAIType)
 		var buf []uint8
 		for _, allowedSnssai := range allowedNssai {
-			buf = append(buf, nasconv.SnssaiToNas(allowedSnssai.AllowedSnssai)...)
+			buf = append(buf, nasconv.SnssaiToNas(allowedSnssai.GetAllowedSnssai())...)
 		}
 		registrationAccept.AllowedNSSAI.SetLen(uint8(len(buf)))
 		registrationAccept.AllowedNSSAI.SetSNSSAIValue(buf)
@@ -681,8 +681,8 @@ func BuildRegistrationAccept(
 	}
 
 	if anType == models.ACCESSTYPE__3_GPP_ACCESS && ue.AmPolicyAssociation != nil &&
-		ue.AmPolicyAssociation.ServAreaRes != nil {
-		partialServiceAreaList, err := nasconv.PartialServiceAreaListToNas(ue.PlmnId, *ue.AmPolicyAssociation.ServAreaRes)
+		ue.AmPolicyAssociation.HasServAreaRes() {
+		partialServiceAreaList, err := nasconv.PartialServiceAreaListToNas(ue.PlmnId, ue.AmPolicyAssociation.GetServAreaRes())
 		if err != nil {
 			return nil, fmt.Errorf("encode registration accept service area list: %w", err)
 		}
@@ -787,7 +787,7 @@ func BuildConfigurationUpdateCommand(ue *context.AmfUe, anType models.AccessType
 		configurationUpdateCommand.AllowedNSSAI = nasType.NewAllowedNSSAI(nasMessage.ConfigurationUpdateCommandAllowedNSSAIType)
 		var buf []uint8
 		for _, allowedSnssai := range allowedNssai {
-			buf = append(buf, nasconv.SnssaiToNas(allowedSnssai.AllowedSnssai)...)
+			buf = append(buf, nasconv.SnssaiToNas(allowedSnssai.GetAllowedSnssai())...)
 		}
 		configurationUpdateCommand.AllowedNSSAI.SetLen(uint8(len(buf)))
 		configurationUpdateCommand.AllowedNSSAI.SetSNSSAIValue(buf)
@@ -797,16 +797,16 @@ func BuildConfigurationUpdateCommand(ue *context.AmfUe, anType models.AccessType
 		configurationUpdateCommand.ConfiguredNSSAI = nasType.NewConfiguredNSSAI(nasMessage.ConfigurationUpdateCommandConfiguredNSSAIType)
 		var buf []uint8
 		for _, snssai := range ue.ConfiguredNssai {
-			buf = append(buf, nasconv.SnssaiToNas(snssai.ConfiguredSnssai)...)
+			buf = append(buf, nasconv.SnssaiToNas(snssai.GetConfiguredSnssai())...)
 		}
 		configurationUpdateCommand.ConfiguredNSSAI.SetLen(uint8(len(buf)))
 		configurationUpdateCommand.ConfiguredNSSAI.SetSNSSAIValue(buf)
 	}
 
 	if ue.NetworkSliceInfo != nil {
-		if len(ue.NetworkSliceInfo.RejectedNssaiInPlmn) != 0 || len(ue.NetworkSliceInfo.RejectedNssaiInTa) != 0 {
+		if len(ue.NetworkSliceInfo.GetRejectedNssaiInPlmn()) != 0 || len(ue.NetworkSliceInfo.GetRejectedNssaiInTa()) != 0 {
 			rejectedNssaiNas := nasconv.RejectedNssaiToNas(
-				ue.NetworkSliceInfo.RejectedNssaiInPlmn, ue.NetworkSliceInfo.RejectedNssaiInTa)
+				ue.NetworkSliceInfo.GetRejectedNssaiInPlmn(), ue.NetworkSliceInfo.GetRejectedNssaiInTa())
 			configurationUpdateCommand.RejectedNSSAI = &rejectedNssaiNas
 			configurationUpdateCommand.RejectedNSSAI.SetIei(nasMessage.ConfigurationUpdateCommandRejectedNSSAIType)
 		}
@@ -814,8 +814,8 @@ func BuildConfigurationUpdateCommand(ue *context.AmfUe, anType models.AccessType
 
 	// TODO: UniversalTimeAndLocalTimeZone
 	if anType == models.ACCESSTYPE__3_GPP_ACCESS && ue.AmPolicyAssociation != nil &&
-		ue.AmPolicyAssociation.ServAreaRes != nil {
-		partialServiceAreaList, err := nasconv.PartialServiceAreaListToNas(ue.PlmnId, *ue.AmPolicyAssociation.ServAreaRes)
+		ue.AmPolicyAssociation.HasServAreaRes() {
+		partialServiceAreaList, err := nasconv.PartialServiceAreaListToNas(ue.PlmnId, ue.AmPolicyAssociation.GetServAreaRes())
 		if err != nil {
 			return nil, fmt.Errorf("encode configuration update service area list: %w", err)
 		}

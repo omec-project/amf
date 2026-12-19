@@ -89,20 +89,23 @@ func CreateAMFEventSubscriptionProcedure(createEventSubscription models.AmfCreat
 	ueEventSubscription.EventSubscription = extAmfEventSubscription
 	ueEventSubscription.Timestamp = time.Now().UTC()
 
-	if subscription.HasOptions() && subscription.GetOptions().Trigger == models.AMFEVENTTRIGGER_CONTINUOUS {
-		opts := subscription.GetOptions()
+	if opts, ok := subscription.GetOptionsOk(); ok && opts.GetTrigger() == models.AMFEVENTTRIGGER_CONTINUOUS {
 		if opts.HasMaxReports() {
 			remaining := opts.GetMaxReports()
 			ueEventSubscription.RemainReports = &remaining
 		}
 	}
 
-	if subscription.EventList == nil {
+	// A snapshot, not the subscription's own list: the subscription is published below, and
+	// the immediate-report loops read eventList after that, when a concurrent PATCH can
+	// replace or shift its elements. The flags and the loops must see the same events.
+	eventList := slices.Clone(subscription.GetEventList())
+	if eventList == nil {
 		problemDetails := utils.ProblemDetailsWithCause("Event list empty", http.StatusBadRequest, "Event list is empty", utils.CauseSubscriptionEventlistEmpty)
 		return nil, problemDetails
 	}
 
-	for _, events := range subscription.EventList {
+	for _, events := range eventList {
 		immediateFlags = append(immediateFlags, events.GetImmediateFlag())
 		if events.GetImmediateFlag() {
 			isImmediate = true
@@ -143,8 +146,8 @@ func CreateAMFEventSubscriptionProcedure(createEventSubscription models.AmfCreat
 	}
 
 	// delete subscription
-	if subscription.HasOptions() {
-		contextEventSubscription.Expiry = subscription.GetOptions().Expiry
+	if options, ok := subscription.GetOptionsOk(); ok {
+		contextEventSubscription.Expiry, _ = options.GetExpiryOk()
 	}
 	// Snapshot the subscription for the response before publishing it: once it is in the map a
 	// concurrent PATCH on the (predictable) ID could mutate the shared EventList/Options while this
@@ -164,14 +167,14 @@ func CreateAMFEventSubscriptionProcedure(createEventSubscription models.AmfCreat
 			}
 			for i, flag := range immediateFlags {
 				if flag {
-					report, ok := NewAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+					report, ok := NewAmfEventReport(ue, eventList[i].GetType(), newSubscriptionID)
 					if ok {
 						reportlist = append(reportlist, report)
 					}
 				}
 			}
 			// delete subscription
-			if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+			if reportlistLen := len(reportlist); reportlistLen > 0 && !isEventReportActive(&reportlist[reportlistLen-1]) {
 				ue.DeleteEventSubscription(newSubscriptionID)
 			}
 			return true
@@ -185,14 +188,14 @@ func CreateAMFEventSubscriptionProcedure(createEventSubscription models.AmfCreat
 			if ue.GroupID == subscription.GetGroupId() {
 				for i, flag := range immediateFlags {
 					if flag {
-						report, ok := NewAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+						report, ok := NewAmfEventReport(ue, eventList[i].GetType(), newSubscriptionID)
 						if ok {
 							reportlist = append(reportlist, report)
 						}
 					}
 				}
 				// delete subscription
-				if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+				if reportlistLen := len(reportlist); reportlistLen > 0 && !isEventReportActive(&reportlist[reportlistLen-1]) {
 					ue.DeleteEventSubscription(newSubscriptionID)
 				}
 			}
@@ -205,21 +208,21 @@ func CreateAMFEventSubscriptionProcedure(createEventSubscription models.AmfCreat
 		}
 		for i, flag := range immediateFlags {
 			if flag {
-				report, ok := NewAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+				report, ok := NewAmfEventReport(ue, eventList[i].GetType(), newSubscriptionID)
 				if ok {
 					reportlist = append(reportlist, report)
 				}
 			}
 		}
 		// delete subscription
-		if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+		if reportlistLen := len(reportlist); reportlistLen > 0 && !isEventReportActive(&reportlist[reportlistLen-1]) {
 			ue.DeleteEventSubscription(newSubscriptionID)
 		}
 	}
 	if len(reportlist) > 0 {
-		createdEventSubscription.ReportList = reportlist
+		createdEventSubscription.SetReportList(reportlist)
 		// delete subscription
-		if !reportlist[0].State.GetActive() {
+		if !isEventReportActive(&reportlist[0]) {
 			// Route removal through the lock-and-identity-checked path instead of freeing the ID
 			// directly: a bare context delete here would bypass the subscription mutex, so it could
 			// free the ID for reuse while a concurrent modify or delete holds the lock, and the
@@ -477,12 +480,18 @@ func ModifyAMFEventSubscriptionProcedure(
 // racing a later modify.
 func cloneEventSubscriptionForResponse(src models.AmfEventSubscription) models.AmfEventSubscription {
 	cloned := src
-	cloned.EventList = slices.Clone(src.GetEventList())
+	cloned.SetEventList(slices.Clone(src.GetEventList()))
 	if src.HasOptions() {
 		options := src.GetOptions()
 		cloned.SetOptions(options)
 	}
 	return cloned
+}
+
+// isEventReportActive reports whether the report's state is active.
+func isEventReportActive(report *models.AmfEventReport) bool {
+	state, _ := report.GetStateOk()
+	return state.GetActive()
 }
 
 func subReports(ue *context.AmfUe, subscriptionId string) {
@@ -507,21 +516,23 @@ func NewAmfEventReport(ue *context.AmfUe, Type models.AmfEventType, subscription
 	report.SetType(Type)
 	report.SetTimeStamp(ueSubscription.Timestamp)
 	report.SetState(models.AmfEventState{})
-	mode := ueSubscription.EventSubscription.Options
+	reportState, _ := report.GetStateOk()
+	mode, _ := ueSubscription.EventSubscription.GetOptionsOk()
 	if mode == nil {
-		report.State.SetActive(true)
+		reportState.SetActive(true)
 	} else if mode.GetTrigger() == models.AMFEVENTTRIGGER_ONE_TIME {
-		report.State.SetActive(false)
+		reportState.SetActive(false)
 	} else if ueSubscription.RemainReports != nil && *ueSubscription.RemainReports <= 0 {
-		report.State.SetActive(false)
+		reportState.SetActive(false)
 	} else {
-		expiry, remainDuration := getDuration(mode.Expiry)
-		report.State.SetActive(expiry)
+		modeExpiry, _ := mode.GetExpiryOk()
+		expiry, remainDuration := getDuration(modeExpiry)
+		reportState.SetActive(expiry)
 		if remainDuration != nil {
-			report.State.SetRemainDuration(*remainDuration)
+			reportState.SetRemainDuration(*remainDuration)
 		}
 		if expiry && ueSubscription.RemainReports != nil {
-			report.State.SetRemainReports(*ueSubscription.RemainReports)
+			reportState.SetRemainReports(*ueSubscription.RemainReports)
 		}
 	}
 
@@ -535,20 +546,17 @@ func NewAmfEventReport(ue *context.AmfUe, Type models.AmfEventType, subscription
 	case models.AMFEVENTTYPE_ACCESS_TYPE_REPORT:
 		for accessType, state := range ue.State {
 			if state.Is(context.Registered) {
-				report.AccessTypeList = append(report.AccessTypeList, accessType)
+				report.SetAccessTypeList(append(report.GetAccessTypeList(), accessType))
 			}
 		}
 	case models.AMFEVENTTYPE_REGISTRATION_STATE_REPORT:
 		var rmInfos []models.RmInfo
 		for accessType, state := range ue.State {
-			rmInfo := models.RmInfo{
-				RmState:    models.RMSTATE_DEREGISTERED,
-				AccessType: accessType,
-			}
+			rmInfo := models.NewRmInfo(models.RMSTATE_DEREGISTERED, accessType)
 			if state.Is(context.Registered) {
-				rmInfo.RmState = models.RMSTATE_REGISTERED
+				rmInfo.SetRmState(models.RMSTATE_REGISTERED)
 			}
-			rmInfos = append(rmInfos, rmInfo)
+			rmInfos = append(rmInfos, *rmInfo)
 		}
 		report.SetRmInfoList(rmInfos)
 	case models.AMFEVENTTYPE_CONNECTIVITY_STATE_REPORT:

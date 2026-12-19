@@ -21,6 +21,11 @@ import (
 	"github.com/omec-project/util/httpwrapper"
 )
 
+// n2InformationContentID is the Content-ID that openapi.MultipartEncode gives the N2 part of a
+// UE context transfer response: the model fixes it to the field name. The JSON's contentId must
+// carry that value (TS 29.571 clause 5.4.4.14).
+const n2InformationContentID = "binaryDataN2Information"
+
 func createTempBinaryFile(data []byte) (*os.File, error) {
 	tmpFile, err := os.CreateTemp("", "prefix")
 	if err != nil {
@@ -98,7 +103,8 @@ func HandleCreateUEContextRequest(request *httpwrapper.Request) *httpwrapper.Res
 	}
 	// createUeContextResponse, ueContextCreateError := createUEContextProcedure(ueContextID, createUeContextRequest)
 	if ueContextCreateErr != nil {
-		return httpwrapper.NewResponse(int(ueContextCreateErr.Error.GetStatus()), nil, ueContextCreateErr)
+		createErrProblem, _ := ueContextCreateErr.GetErrorOk()
+		return httpwrapper.NewResponse(int(createErrProblem.GetStatus()), nil, ueContextCreateErr)
 	} else {
 		return httpwrapper.NewResponse(http.StatusCreated, nil, createUeContextRspData)
 	}
@@ -115,17 +121,28 @@ func createUEContextProcedure(ueContextID string, createUeContextRequest models.
 		ueContextCreateError := models.NewUeContextCreateError(*problemDetails)
 		return nil, ueContextCreateError
 	}
+	// The target RAN is mandatory (TS 29.518 clause 6.1.6.2.44) but nullable in the model. It is
+	// checked before NewAmfUe publishes the context, so a handover with no target fails instead
+	// of answering 201. The RAN itself is not looked up until the forwarding below is implemented.
+	targetId, _ := ueContextCreateData.GetTargetIdOk()
+	if targetRanNodeId, _ := targetId.GetRanNodeIdOk(); targetRanNodeId == nil {
+		problemDetails := utils.ProblemDetailsWithCause("Handover failure", http.StatusForbidden,
+			"Missing IE [RanNodeId] in TargetId", utils.CauseHandoverFailure)
+		return nil, models.NewUeContextCreateError(*problemDetails)
+	}
+
 	// create the UE context in target amf
 	ue := amfSelf.NewAmfUe(ueContextID)
 	// TODO: forward ueContextCreateData.SourceToTargetData to the target RAN named by
 	// TargetId (inter-AMF N2 handover completion, TS 23.502 4.9.1.2.2); not implemented.
 	ue.HandoverNotifyUri = ueContextCreateData.GetN2NotifyUri()
 
-	amfSelf.AmfRanFindByRanID(*ueContextCreateData.TargetId.RanNodeId.Get())
+	targetTai, _ := targetId.GetTaiOk()
 	supportedTAI := context.NewSupportedTAI()
-	supportedTAI.Tai.SetTac(ueContextCreateData.TargetId.Tai.GetTac())
-	supportedTAI.Tai.SetPlmnId(ueContextCreateData.TargetId.Tai.GetPlmnId())
-	ue.UnauthenticatedSupi = ueContextCreateData.UeContext.GetSupiUnauthInd()
+	supportedTAI.Tai.SetTac(targetTai.GetTac())
+	supportedTAI.Tai.SetPlmnId(targetTai.GetPlmnId())
+	ueContextModel, _ := ueContextCreateData.GetUeContextOk()
+	ue.UnauthenticatedSupi = ueContextModel.GetSupiUnauthInd()
 	// should be smInfo list
 
 	//for _, smInfo := range ueContextCreateData.PduSessionList {
@@ -134,11 +151,11 @@ func createUEContextProcedure(ueContextID string, createUeContextRequest models.
 	//}
 	//}
 
-	ue.RoutingIndicator = ueContextCreateData.UeContext.GetRoutingIndicator()
+	ue.RoutingIndicator = ueContextModel.GetRoutingIndicator()
 
 	// optional
-	ue.UdmGroupId = ueContextCreateData.UeContext.GetUdmGroupId()
-	ue.AusfGroupId = ueContextCreateData.UeContext.GetAusfGroupId()
+	ue.UdmGroupId = ueContextModel.GetUdmGroupId()
+	ue.AusfGroupId = ueContextModel.GetAusfGroupId()
 	// ueContextCreateData.UeContext.HpcfId
 	// RestrictedRatList contains RAT types the UE cannot use, so it must
 	// not be copied into ue.RatType (semantically inverted, and indexing
@@ -170,14 +187,14 @@ func createUEContextProcedure(ueContextID string, createUeContextRequest models.
 	// ue.CurPduSession.PduSessionId = ueContextCreateData.UeContext.SessionContextList.
 	// ue.TraceData = ueContextCreateData.UeContext.TraceData
 	createUeContextResponse := models.NewCreateUEContext201Response()
-	ueContextCreatedData := models.UeContextCreatedData{
-		UeContext: models.UeContext{
-			Supi: ueContextCreateData.UeContext.Supi,
-		},
-		PduSessionList: ueContextCreateData.PduSessionList,
-	}
+	// UeContext stays a literal: NewUeContext sets default indicators, and Supi is
+	// copied as a pointer that may be nil.
+	supi, _ := ueContextModel.GetSupiOk()
+	ueContextCreatedData := models.NewUeContextCreatedData(models.UeContext{
+		Supi: supi,
+	}, models.N2InfoContent{}, ueContextCreateData.GetPduSessionList())
 	ueContextCreatedData.SetPcfReselectedInd(false)
-	createUeContextResponse.SetJsonData(ueContextCreatedData)
+	createUeContextResponse.SetJsonData(*ueContextCreatedData)
 
 	// TODO: When  Target AMF selects a nw PCF for AM policy, set the flag to true.
 
@@ -230,12 +247,13 @@ func releaseUEContextProcedure(ueContextID string, ueContextRelease models.UECon
 		return problemDetails
 	}
 
-	if _, ok := ueContextRelease.GetNgapCauseOk(); !ok {
+	ngapCause, ok := ueContextRelease.GetNgapCauseOk()
+	if !ok {
 		problemDetails := utils.ProblemDetailsMandatoryIeMissing("NgapCause is missing")
 		return problemDetails
 	}
 
-	logger.CommLog.Debugf("Release UE Context NGAP cause: %+v", ueContextRelease.NgapCause)
+	logger.CommLog.Debugf("Release UE Context NGAP cause: %+v", ngapCause)
 
 	if ue, ok := amfSelf.AmfUeFindByUeContextID(ueContextID); ok {
 		// Remove() deletes the whole UE regardless of access; publish the Del first or a
@@ -289,7 +307,7 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 ) {
 	amfSelf := context.AMF_Self()
 
-	if ueContextTransferRequest.JsonData == nil {
+	if !ueContextTransferRequest.HasJsonData() {
 		problemDetails := utils.ProblemDetailsMandatoryIeMissing("JsonData is missing")
 		return nil, problemDetails
 	}
@@ -309,7 +327,7 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 
 	ueContextTransferResponse := models.NewUEContextTransfer200Response()
 	ueContextTransferResponse.SetJsonData(models.UeContextTransferRspData{})
-	ueContextTransferRspData := ueContextTransferResponse.JsonData
+	ueContextTransferRspData, _ := ueContextTransferResponse.GetJsonDataOk()
 
 	//if ue.GetAnType() != UeContextTransferReqData.AccessType {
 	//for _, tai := range ue.RegistrationArea[ue.GetAnType()] {
@@ -328,7 +346,7 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 		// TODO: check integrity of the registration request included in ueContextTransferRequest
 		ueContextTransferRspData.SetUeContext(buildUEContextModel(ue))
 
-		sessionContextList := &ueContextTransferRspData.UeContext.SessionContextList
+		rspUeContext, _ := ueContextTransferRspData.GetUeContextOk()
 		ue.SmContextList.Range(func(key, value any) bool {
 			smContext := value.(*context.SmContext)
 			snssai := smContext.Snssai()
@@ -342,13 +360,11 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 			pduSessionContext.SetHsmfId(smContext.HSmfID())
 			pduSessionContext.SetVsmfId(smContext.VSmfID())
 			pduSessionContext.SetNsInstance(smContext.NsInstance())
-			*sessionContextList = append(*sessionContextList, pduSessionContext)
+			rspUeContext.SetSessionContextList(append(rspUeContext.GetSessionContextList(), pduSessionContext))
 			return true
 		})
 
-		n2InfoContent := models.NewN2InfoContent(models.RefToBinaryData{
-			ContentId: "n2Info",
-		})
+		n2InfoContent := models.NewN2InfoContent(*models.NewRefToBinaryData(n2InformationContentID))
 		n2InfoContent.SetNgapMessageType(0)
 		n2InfoContent.SetNgapIeType(models.NGAPIETYPE_UE_RADIO_CAPABILITY)
 		ueContextTransferRspData.SetUeRadioCapability(*n2InfoContent)
@@ -358,11 +374,11 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 			problemDetails := utils.ProblemDetailsSystemFailure(err.Error())
 			return nil, problemDetails
 		}
-		ueContextTransferResponse.BinaryDataN2Information = &tmpFile
+		ueContextTransferResponse.SetBinaryDataN2Information(tmpFile)
 	case models.TRANSFERREASON_MOBI_REG_UE_VALIDATED:
 		ueContextTransferRspData.SetUeContext(buildUEContextModel(ue))
 
-		sessionContextList := &ueContextTransferRspData.UeContext.SessionContextList
+		rspUeContext, _ := ueContextTransferRspData.GetUeContextOk()
 		ue.SmContextList.Range(func(key, value any) bool {
 			smContext := value.(*context.SmContext)
 			snssai := smContext.Snssai()
@@ -376,34 +392,28 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 			pduSessionContext.SetHsmfId(smContext.HSmfID())
 			pduSessionContext.SetVsmfId(smContext.VSmfID())
 			pduSessionContext.SetNsInstance(smContext.NsInstance())
-			*sessionContextList = append(*sessionContextList, pduSessionContext)
+			rspUeContext.SetSessionContextList(append(rspUeContext.GetSessionContextList(), pduSessionContext))
 			return true
 		})
 
-		ueRadioCapability := models.NewN2InfoContent(models.RefToBinaryData{
-			ContentId: "n2Info",
-		})
+		ueRadioCapability := models.NewN2InfoContent(*models.NewRefToBinaryData(n2InformationContentID))
 		ueRadioCapability.SetNgapMessageType(0)
 		ueRadioCapability.SetNgapIeType(models.NGAPIETYPE_UE_RADIO_CAPABILITY)
-		ueContextTransferRspData.UeRadioCapability = ueRadioCapability
+		ueContextTransferRspData.SetUeRadioCapability(*ueRadioCapability)
 		tmpFile, err := createTempBinaryFile([]byte(ue.UeRadioCapability))
 		if err != nil {
 			logger.ProducerLog.Errorf("create binaryDataN2Information failed: %+v", err)
 			problemDetails := utils.ProblemDetailsSystemFailure(err.Error())
 			return nil, problemDetails
 		}
-		ueContextTransferResponse.BinaryDataN2Information = &tmpFile
+		ueContextTransferResponse.SetBinaryDataN2Information(tmpFile)
 	default:
 		logger.ProducerLog.Warnf("Invalid Transfer Reason: %+v", ueContextTransferReqData.GetReason())
 		problemDetails := utils.ProblemDetailsWithInvalidParams(
 			"Mandatory IE incorrect",
 			http.StatusForbidden,
 			"Invalid transfer reason",
-			[]models.InvalidParam{
-				{
-					Param: "reason",
-				},
-			},
+			[]models.InvalidParam{*models.NewInvalidParam("reason")},
 		)
 		problemDetails.SetCause(utils.CauseMandatoryIeIncorrect)
 		return nil, problemDetails
@@ -417,7 +427,7 @@ func buildUEContextModel(ue *context.AmfUe) models.UeContext {
 	ueContext.SetSupiUnauthInd(ue.UnauthenticatedSupi)
 
 	if gpsi := ue.GetGpsi(); gpsi != "" {
-		ueContext.GpsiList = append(ueContext.GpsiList, gpsi)
+		ueContext.SetGpsiList(append(ueContext.GetGpsiList(), gpsi))
 	}
 
 	if pei := ue.GetPei(); pei != "" {
@@ -437,8 +447,8 @@ func buildUEContextModel(ue *context.AmfUe) models.UeContext {
 	}
 
 	if ue.AccessAndMobilitySubscriptionData != nil {
-		if ue.AccessAndMobilitySubscriptionData.HasSubscribedUeAmbr() {
-			ueContext.SubUeAmbr = models.NewAmbr(ue.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetUplink(), ue.AccessAndMobilitySubscriptionData.SubscribedUeAmbr.GetDownlink())
+		if subscribedUeAmbr, ok := ue.AccessAndMobilitySubscriptionData.GetSubscribedUeAmbrOk(); ok {
+			ueContext.SetSubUeAmbr(*models.NewAmbr(subscribedUeAmbr.GetUplink(), subscribedUeAmbr.GetDownlink()))
 		}
 		if rfspIndex, ok := ue.AccessAndMobilitySubscriptionData.GetRfspIndexOk(); ok && rfspIndex != nil && *rfspIndex != 0 {
 			ueContext.SetSubRfsp(*rfspIndex)
@@ -454,14 +464,14 @@ func buildUEContextModel(ue *context.AmfUe) models.UeContext {
 	}
 
 	if ue.AmPolicyAssociation != nil {
-		if len(ue.AmPolicyAssociation.Triggers) > 0 {
-			ueContext.AmPolicyReqTriggerList = buildAmPolicyReqTriggers(ue.AmPolicyAssociation.Triggers)
+		if triggers := ue.AmPolicyAssociation.GetTriggers(); len(triggers) > 0 {
+			ueContext.SetAmPolicyReqTriggerList(buildAmPolicyReqTriggers(triggers))
 		}
 	}
 
 	for _, eventSub := range ue.GetEventSubscriptions() {
 		if eventSub.EventSubscription != nil {
-			ueContext.EventSubscriptionList = append(ueContext.EventSubscriptionList, *eventSub.EventSubscription)
+			ueContext.SetEventSubscriptionList(append(ueContext.GetEventSubscriptionList(), *eventSub.EventSubscription))
 		}
 	}
 
@@ -519,7 +529,8 @@ func HandleAssignEbiDataRequest(request *httpwrapper.Request) *httpwrapper.Respo
 	if msg.ProblemDetails != nil {
 		return httpwrapper.NewResponse(int(msg.ProblemDetails.(*models.ProblemDetails).GetStatus()), nil, msg.ProblemDetails.(*models.ProblemDetails))
 	} else if assignEbiErr != nil {
-		return httpwrapper.NewResponse(int(assignEbiErr.Error.GetStatus()), nil, assignEbiErr)
+		assignEbiProblem, _ := assignEbiErr.GetErrorOk()
+		return httpwrapper.NewResponse(int(assignEbiProblem.GetStatus()), nil, assignEbiErr)
 	} else {
 		return httpwrapper.NewResponse(http.StatusOK, nil, assignEbiRspData)
 	}
@@ -606,9 +617,9 @@ func registrationStatusUpdateProcedure(ctx ctxt.Context, ueContextID string, ueR
 
 	ueRegStatusUpdateRspData := new(models.UeRegStatusUpdateRspData)
 
-	if ueRegStatusUpdateReqData.TransferStatus == models.UECONTEXTTRANSFERSTATUS_TRANSFERRED {
+	if ueRegStatusUpdateReqData.GetTransferStatus() == models.UECONTEXTTRANSFERSTATUS_TRANSFERRED {
 		// remove the individual ueContext resource and release any PDU session(s)
-		for _, pduSessionId := range ueRegStatusUpdateReqData.ToReleaseSessionList {
+		for _, pduSessionId := range ueRegStatusUpdateReqData.GetToReleaseSessionList() {
 			cause := models.CAUSE_REL_DUE_TO_SLICE_NOT_AVAILABLE
 			causeAll := &context.CauseAll{
 				Cause: &cause,
@@ -649,6 +660,6 @@ func registrationStatusUpdateProcedure(ctx ctxt.Context, ueContextID string, ueR
 		logger.CommLog.Debug("[AMF] RegistrationStatusUpdate: NOT_TRANSFERRED")
 	}
 
-	ueRegStatusUpdateRspData.RegStatusTransferComplete = true
+	ueRegStatusUpdateRspData.SetRegStatusTransferComplete(true)
 	return ueRegStatusUpdateRspData, nil
 }

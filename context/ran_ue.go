@@ -649,17 +649,17 @@ func (ranUe *RanUe) switchToRan(newRan *AmfRan, ranUeNgapId int64, replacements 
 // separate copies never match, and in an SNPN deployment every location update then looked
 // like a change and asked the policy function for a fresh decision.
 func sameTai(a, b models.Tai) bool {
-	if a.PlmnId != b.PlmnId || a.Tac != b.Tac {
+	if a.GetPlmnId() != b.GetPlmnId() || a.GetTac() != b.GetTac() {
 		return false
 	}
 
 	switch {
-	case a.Nid == nil && b.Nid == nil:
+	case !a.HasNid() && !b.HasNid():
 		return true
-	case a.Nid == nil || b.Nid == nil:
+	case !a.HasNid() || !b.HasNid():
 		return false
 	default:
-		return *a.Nid == *b.Nid
+		return a.GetNid() == b.GetNid()
 	}
 }
 
@@ -673,9 +673,10 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 	switch userLocationInformation.Present {
 	case ngapType.UserLocationInformationPresentUserLocationInformationEUTRA:
 		locationInfoEUTRA := userLocationInformation.UserLocationInformationEUTRA
-		if ranUe.Location.EutraLocation == nil {
-			ranUe.Location.EutraLocation = models.NewEutraLocationWithDefaults()
+		if !ranUe.Location.HasEutraLocation() {
+			ranUe.Location.SetEutraLocation(*models.NewEutraLocationWithDefaults())
 		}
+		eutraLocation, _ := ranUe.Location.GetEutraLocationOk()
 
 		tAI := locationInfoEUTRA.TAI
 		plmnID, err := ngapconv.PlmnIdToModels(tAI.PLMNIdentity)
@@ -685,9 +686,11 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 		}
 		tac := hex.EncodeToString(tAI.TAC.Value)
 
-		ranUe.Location.EutraLocation.Tai.PlmnId = plmnID
-		ranUe.Location.EutraLocation.Tai.Tac = tac
-		ranUe.Tai = ranUe.Location.EutraLocation.Tai
+		eutraTai := eutraLocation.GetTai()
+		eutraTai.SetPlmnId(plmnID)
+		eutraTai.SetTac(tac)
+		eutraLocation.SetTai(eutraTai)
+		ranUe.Tai = eutraLocation.GetTai()
 
 		eUTRACGI := locationInfoEUTRA.EUTRACGI
 		ePlmnID, err := ngapconv.PlmnIdToModels(eUTRACGI.PLMNIdentity)
@@ -697,11 +700,13 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 		}
 		eutraCellID := ngapConvert.BitStringToHex(&eUTRACGI.EUTRACellIdentity.Value)
 
-		ranUe.Location.EutraLocation.Ecgi.PlmnId = ePlmnID
-		ranUe.Location.EutraLocation.Ecgi.EutraCellId = eutraCellID
-		ranUe.Location.EutraLocation.UeLocationTimestamp = &curTime
+		ecgi := eutraLocation.GetEcgi()
+		ecgi.SetPlmnId(ePlmnID)
+		ecgi.SetEutraCellId(eutraCellID)
+		eutraLocation.SetEcgi(ecgi)
+		eutraLocation.SetUeLocationTimestamp(curTime)
 		if locationInfoEUTRA.TimeStamp != nil {
-			ranUe.Location.EutraLocation.SetAgeOfLocationInformation(ngapConvert.TimeStampToInt32(
+			eutraLocation.SetAgeOfLocationInformation(ngapConvert.TimeStampToInt32(
 				locationInfoEUTRA.TimeStamp.Value))
 		}
 		if ranUe.AmfUe != nil {
@@ -713,13 +718,14 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 				ranUe.AmfUe.LocationChanged = true
 			}
 			ranUe.AmfUe.SetLocation(ranUe.Location)
-			ranUe.AmfUe.SetTai(ranUe.Location.EutraLocation.Tai)
+			ranUe.AmfUe.SetTai(eutraLocation.GetTai())
 		}
 	case ngapType.UserLocationInformationPresentUserLocationInformationNR:
 		locationInfoNR := userLocationInformation.UserLocationInformationNR
-		if ranUe.Location.NrLocation == nil {
-			ranUe.Location.NrLocation = models.NewNrLocationWithDefaults()
+		if !ranUe.Location.HasNrLocation() {
+			ranUe.Location.SetNrLocation(*models.NewNrLocationWithDefaults())
 		}
+		nrLocation, _ := ranUe.Location.GetNrLocationOk()
 
 		tAI := locationInfoNR.TAI
 		plmnID, err := ngapconv.PlmnIdToModels(tAI.PLMNIdentity)
@@ -729,9 +735,11 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 		}
 		tac := hex.EncodeToString(tAI.TAC.Value)
 
-		ranUe.Location.NrLocation.Tai.PlmnId = plmnID
-		ranUe.Location.NrLocation.Tai.Tac = tac
-		tai := ranUe.Location.NrLocation.GetTai()
+		nrTai := nrLocation.GetTai()
+		nrTai.SetPlmnId(plmnID)
+		nrTai.SetTac(tac)
+		nrLocation.SetTai(nrTai)
+		tai := nrLocation.GetTai()
 		taiCopy := models.NewTai(tai.GetPlmnId(), tai.GetTac())
 		if tai.HasNid() {
 			taiCopy.SetNid(tai.GetNid())
@@ -746,36 +754,39 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 		}
 		nRCellID := ngapConvert.BitStringToHex(&nRCGI.NRCellIdentity.Value)
 
-		ranUe.Location.NrLocation.Ncgi.SetPlmnId(nRPlmnID)
-		ranUe.Location.NrLocation.Ncgi.SetNrCellId(nRCellID)
-		ranUe.Location.NrLocation.SetUeLocationTimestamp(curTime)
+		ncgi := nrLocation.GetNcgi()
+		ncgi.SetPlmnId(nRPlmnID)
+		ncgi.SetNrCellId(nRCellID)
+		nrLocation.SetNcgi(ncgi)
+		nrLocation.SetUeLocationTimestamp(curTime)
 		if locationInfoNR.TimeStamp != nil {
-			ranUe.Location.NrLocation.SetAgeOfLocationInformation(ngapConvert.TimeStampToInt32(locationInfoNR.TimeStamp.Value))
+			nrLocation.SetAgeOfLocationInformation(ngapConvert.TimeStampToInt32(locationInfoNR.TimeStamp.Value))
 		}
 		if ranUe.AmfUe != nil {
 			if !sameTai(ranUe.AmfUe.GetTai(), ranUe.Tai) {
 				ranUe.AmfUe.LocationChanged = true
 			}
 			ranUe.AmfUe.SetLocation(ranUe.Location)
-			ranUe.AmfUe.SetTai(ranUe.Location.NrLocation.Tai)
+			ranUe.AmfUe.SetTai(nrLocation.GetTai())
 		}
 	case ngapType.UserLocationInformationPresentUserLocationInformationN3IWF:
 		locationInfoN3IWF := userLocationInformation.UserLocationInformationN3IWF
-		if ranUe.Location.N3gaLocation == nil {
-			ranUe.Location.N3gaLocation = models.NewN3gaLocation()
+		if !ranUe.Location.HasN3gaLocation() {
+			ranUe.Location.SetN3gaLocation(*models.NewN3gaLocation())
 		}
+		n3gaLocation, _ := ranUe.Location.GetN3gaLocationOk()
 
 		ipv4Addr, ipv6Addr := ngapConvert.IPAddressToString(locationInfoN3IWF.IPAddress)
 
-		ranUe.Location.N3gaLocation.UeIpv4Addr = nil
+		n3gaLocation.UeIpv4Addr = nil
 		if ipv4Addr != "" {
-			ranUe.Location.N3gaLocation.SetUeIpv4Addr(ipv4Addr)
+			n3gaLocation.SetUeIpv4Addr(ipv4Addr)
 		}
-		ranUe.Location.N3gaLocation.UeIpv6Addr = nil
+		n3gaLocation.UeIpv6Addr = nil
 		if ipv6Addr != "" {
-			ranUe.Location.N3gaLocation.SetUeIpv6Addr(ipv6Addr)
+			n3gaLocation.SetUeIpv6Addr(ipv6Addr)
 		}
-		ranUe.Location.N3gaLocation.SetPortNumber(ngapConvert.PortNumberToInt(locationInfoN3IWF.PortNumber))
+		n3gaLocation.SetPortNumber(ngapConvert.PortNumberToInt(locationInfoN3IWF.PortNumber))
 		// N3GPP TAI is operator-specific
 		// TODO: define N3GPP TAI
 		tmp, err := strconv.ParseUint(amfSelf.SupportTaiLists[0].GetTac(), 10, 32)
@@ -783,8 +794,8 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 			logger.ContextLog.Errorf("error parsing TAC: %v", err)
 		}
 		tac := fmt.Sprintf("%06x", tmp)
-		ranUe.Location.N3gaLocation.N3gppTai = models.NewTai(amfSelf.SupportTaiLists[0].GetPlmnId(), tac)
-		tai := ranUe.Location.N3gaLocation.GetN3gppTai()
+		n3gaLocation.SetN3gppTai(*models.NewTai(amfSelf.SupportTaiLists[0].GetPlmnId(), tac))
+		tai := n3gaLocation.GetN3gppTai()
 		taiCopy := models.NewTai(tai.GetPlmnId(), tai.GetTac())
 		if tai.HasNid() {
 			taiCopy.SetNid(tai.GetNid())
@@ -793,7 +804,7 @@ func (ranUe *RanUe) UpdateLocation(userLocationInformation *ngapType.UserLocatio
 
 		if ranUe.AmfUe != nil {
 			ranUe.AmfUe.SetLocation(ranUe.Location)
-			ranUe.AmfUe.SetTai(ranUe.Location.N3gaLocation.GetN3gppTai())
+			ranUe.AmfUe.SetTai(n3gaLocation.GetN3gppTai())
 		}
 	case ngapType.UserLocationInformationPresentNothing:
 	}

@@ -192,7 +192,7 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingSnapshotsRegistrationReque
 	smInfo := models.NewN2SmInformation(2)
 	smInfo.SetN2InfoContent(*n2InfoContent)
 	smInfo.SetSNssai(*snssai)
-	n2InfoContainer := models.NewN2InfoContainerWithDefaults()
+	n2InfoContainer := models.NewN2InfoContainer(models.N2INFORMATIONCLASS_SM)
 	n2InfoContainer.SetSmInfo(*smInfo)
 	n1N2MessageTransferReqData := models.NewN1N2MessageTransferReqData()
 	n1N2MessageTransferReqData.SetPduSessionId(2)
@@ -256,7 +256,7 @@ func TestHandleServiceRequestSnapshotsN1N2Message(t *testing.T) {
 	ue.State[models.ACCESSTYPE_NON_3_GPP_ACCESS] = fsm.NewState(context.Deregistered)
 	ue.OnGoing[models.ACCESSTYPE__3_GPP_ACCESS] = &context.OnGoingProcedureWithPrio{Procedure: context.OnGoingProcedureNothing}
 	ue.OnGoing[models.ACCESSTYPE_NON_3_GPP_ACCESS] = &context.OnGoingProcedureWithPrio{Procedure: context.OnGoingProcedureNothing}
-	ue.NgKsi.Ksi = 1
+	ue.NgKsi.SetKsi(1)
 
 	ranUe := &context.RanUe{
 		AmfUe: ue,
@@ -340,7 +340,7 @@ func TestHandleServiceRequestHighPriorityAccessHandledAsData(t *testing.T) {
 		}
 		ue.State[models.ACCESSTYPE__3_GPP_ACCESS] = fsm.NewState(context.Registered)
 		ue.OnGoing[models.ACCESSTYPE__3_GPP_ACCESS] = &context.OnGoingProcedureWithPrio{Procedure: context.OnGoingProcedureNothing}
-		ue.NgKsi.Ksi = 1
+		ue.NgKsi.SetKsi(1)
 
 		ran := context.NewAmfRanDefault()
 		ran.AnType = models.ACCESSTYPE__3_GPP_ACCESS
@@ -2044,7 +2044,7 @@ func TestHandleServiceRequestNilBinaryDataN1Message(t *testing.T) {
 			ue.OnGoing[models.ACCESSTYPE_NON_3_GPP_ACCESS] = &context.OnGoingProcedureWithPrio{
 				Procedure: context.OnGoingProcedureNothing,
 			}
-			ue.NgKsi.Ksi = 1
+			ue.NgKsi.SetKsi(1)
 
 			ran := context.NewAmfRanDefault()
 			ran.AnType = models.ACCESSTYPE__3_GPP_ACCESS
@@ -2162,7 +2162,7 @@ func newMTServiceUeForNilBinaryTests(t *testing.T) *context.AmfUe {
 	ue.OnGoing[models.ACCESSTYPE_NON_3_GPP_ACCESS] = &context.OnGoingProcedureWithPrio{
 		Procedure: context.OnGoingProcedureNothing,
 	}
-	ue.NgKsi.Ksi = 1
+	ue.NgKsi.SetKsi(1)
 
 	ran := context.NewAmfRanDefault()
 	ran.AnType = models.ACCESSTYPE__3_GPP_ACCESS
