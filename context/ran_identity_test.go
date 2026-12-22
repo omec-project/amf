@@ -92,7 +92,8 @@ func ngSetupGnbIDModel(t *testing.T) *models.GlobalRanNodeId {
 func TestSetRanIdFromGnbId(t *testing.T) {
 	ran := NewAmfRanDefault()
 	ranID := ran.SetRanIdFromGnbId("208:93:000102")
-	if ranID == nil || ranID.GetGNbId().GNBValue != "000102" || ran.RanPresent != RanPresentGNbId {
+	gnbID, _ := ranID.GetGNbIdOk()
+	if ranID == nil || gnbID.GetGNBValue() != "000102" || ran.RanPresent != RanPresentGNbId {
 		t.Fatalf("SetRanIdFromGnbId gave the Global RAN Node ID %+v, node ID type %d", ranID, ran.RanPresent)
 	}
 	if got := ran.GetGnbId(); got != "208:93:000102" {

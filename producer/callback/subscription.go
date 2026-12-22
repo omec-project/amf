@@ -20,24 +20,21 @@ func SendAmfStatusChangeNotify(amfStatus models.StatusChange, guamiList []models
 
 	amfSelf.AMFStatusSubscriptions.Range(func(key, value any) bool {
 		subscriptionData := value.(models.SubscriptionDataAmf)
-		amfStatusNotification := models.AmfStatusChangeNotification{}
-		amfStatusInfo := models.AmfStatusInfo{}
-
+		var availableGuamis []models.Guami
 		for _, guami := range guamiList {
-			for _, subGumi := range subscriptionData.GuamiList {
+			for _, subGumi := range subscriptionData.GetGuamiList() {
 				if reflect.DeepEqual(guami, subGumi) {
 					// AMF status is available
-					amfStatusInfo.GuamiList = append(amfStatusInfo.GuamiList, guami)
+					availableGuamis = append(availableGuamis, guami)
 				}
 			}
 		}
 
-		amfStatusInfo.StatusChange = amfStatus
+		amfStatusInfo := models.NewAmfStatusInfo(availableGuamis, amfStatus)
+		amfStatusNotification := models.NewAmfStatusChangeNotification([]models.AmfStatusInfo{*amfStatusInfo})
 
-		amfStatusNotification.AmfStatusInfoList = append(amfStatusNotification.AmfStatusInfoList, amfStatusInfo)
-
-		logger.ProducerLog.Infof("[AMF] Send Amf Status Change Notify to %s", subscriptionData.AmfStatusUri)
-		httpResponse, err := postCallbackJSON(context.Background(), subscriptionData.AmfStatusUri, amfStatusNotification)
+		logger.ProducerLog.Infof("[AMF] Send Amf Status Change Notify to %s", subscriptionData.GetAmfStatusUri())
+		httpResponse, err := postCallbackJSON(context.Background(), subscriptionData.GetAmfStatusUri(), *amfStatusNotification)
 		defer closeCallbackResponseBody(httpResponse)
 		logCallbackResponseError(httpResponse, err)
 		return true

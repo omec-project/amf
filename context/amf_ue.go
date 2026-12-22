@@ -276,25 +276,24 @@ func serialisablePendingMessage(pending *N1N2Message) *N1N2Message {
 
 	stored := *pending
 
-	if pending.Request.JsonData == nil {
+	reqData, ok := pending.Request.GetJsonDataOk()
+	if !ok {
 		return &stored
 	}
 
-	jsonData := *pending.Request.JsonData
+	jsonData := *reqData
 
 	jsonData.N1MessageContainer = nil
-	if src := pending.Request.JsonData.N1MessageContainer; src != nil && src.GetN1MessageClass() != "" {
-		container := *src
-		jsonData.N1MessageContainer = &container
+	if src, ok := reqData.GetN1MessageContainerOk(); ok && src.GetN1MessageClass() != "" {
+		jsonData.SetN1MessageContainer(*src)
 	}
 
 	jsonData.N2InfoContainer = nil
-	if src := pending.Request.JsonData.N2InfoContainer; src != nil && src.GetN2InformationClass() != "" {
-		container := *src
-		jsonData.N2InfoContainer = &container
+	if src, ok := reqData.GetN2InfoContainerOk(); ok && src.GetN2InformationClass() != "" {
+		jsonData.SetN2InfoContainer(*src)
 	}
 
-	stored.Request.JsonData = &jsonData
+	stored.Request.SetJsonData(jsonData)
 
 	return &stored
 }
@@ -592,7 +591,7 @@ func (m *N1N2Message) Payloads() ([]byte, []byte, error) {
 		}
 	}
 
-	if reqData := m.Request.JsonData; reqData != nil {
+	if reqData, ok := m.Request.GetJsonDataOk(); ok {
 		if reqData.HasN1MessageContainer() && len(n1Msg) == 0 {
 			return nil, nil, errors.New("N1MessageContainer present but BinaryDataN1Message is missing")
 		}
@@ -722,18 +721,23 @@ type NrCellLocation struct {
 // report, so a UE that moved from an NR cell to an E-UTRA one would otherwise go on reporting
 // the NR cell it left. Caller holds identityMu.
 func nrCellLocation(loc models.UserLocation) *NrCellLocation {
-	nr := loc.NrLocation
-	if nr == nil || nr.Ncgi.NrCellId == "" {
+	nr, ok := loc.GetNrLocationOk()
+	if !ok {
 		return nil
 	}
-	if eutra := loc.EutraLocation; eutra != nil && eutra.UeLocationTimestamp != nil &&
-		(nr.UeLocationTimestamp == nil || eutra.UeLocationTimestamp.After(*nr.UeLocationTimestamp)) {
+	ncgi, _ := nr.GetNcgiOk()
+	if ncgi.GetNrCellId() == "" {
+		return nil
+	}
+	if eutra, ok := loc.GetEutraLocationOk(); ok && eutra.HasUeLocationTimestamp() &&
+		(!nr.HasUeLocationTimestamp() || eutra.GetUeLocationTimestamp().After(nr.GetUeLocationTimestamp())) {
 		return nil
 	}
 
+	tai, _ := nr.GetTaiOk()
 	return &NrCellLocation{
-		Tai:  *models.NewTai(nr.Tai.PlmnId, nr.Tai.Tac),
-		Ncgi: *models.NewNcgi(nr.Ncgi.PlmnId, nr.Ncgi.NrCellId),
+		Tai:  *models.NewTai(tai.GetPlmnId(), tai.GetTac()),
+		Ncgi: *models.NewNcgi(ncgi.GetPlmnId(), ncgi.GetNrCellId()),
 	}
 }
 
@@ -1251,18 +1255,18 @@ func (ue *AmfUe) GetAnType() models.AccessType {
 
 func (ue *AmfUe) GetCmInfo() (cmInfos []models.CmInfo) {
 	var cmInfo models.CmInfo
-	cmInfo.AccessType = models.ACCESSTYPE__3_GPP_ACCESS
-	if ue.CmConnect(cmInfo.AccessType) {
-		cmInfo.CmState = models.CMSTATE_CONNECTED
+	cmInfo.SetAccessType(models.ACCESSTYPE__3_GPP_ACCESS)
+	if ue.CmConnect(cmInfo.GetAccessType()) {
+		cmInfo.SetCmState(models.CMSTATE_CONNECTED)
 	} else {
-		cmInfo.CmState = models.CMSTATE_IDLE
+		cmInfo.SetCmState(models.CMSTATE_IDLE)
 	}
 	cmInfos = append(cmInfos, cmInfo)
-	cmInfo.AccessType = models.ACCESSTYPE_NON_3_GPP_ACCESS
-	if ue.CmConnect(cmInfo.AccessType) {
-		cmInfo.CmState = models.CMSTATE_CONNECTED
+	cmInfo.SetAccessType(models.ACCESSTYPE_NON_3_GPP_ACCESS)
+	if ue.CmConnect(cmInfo.GetAccessType()) {
+		cmInfo.SetCmState(models.CMSTATE_CONNECTED)
 	} else {
-		cmInfo.CmState = models.CMSTATE_IDLE
+		cmInfo.SetCmState(models.CMSTATE_IDLE)
 	}
 	cmInfos = append(cmInfos, cmInfo)
 	return
@@ -1273,7 +1277,7 @@ func (ue *AmfUe) InAllowedNssai(targetSNssai models.Snssai, anType models.Access
 	defer ue.Mutex.Unlock()
 
 	for _, allowedSnssai := range ue.AllowedNssai[anType] {
-		if reflect.DeepEqual(allowedSnssai.AllowedSnssai, targetSNssai) {
+		if reflect.DeepEqual(allowedSnssai.GetAllowedSnssai(), targetSNssai) {
 			return true
 		}
 	}
@@ -1282,11 +1286,13 @@ func (ue *AmfUe) InAllowedNssai(targetSNssai models.Snssai, anType models.Access
 
 func (ue *AmfUe) InSubscribedNssai(targetSNssai *models.Snssai) bool {
 	for _, sNssai := range ue.SubscribedNssai {
-		if reflect.DeepEqual(sNssai.SubscribedSnssai, targetSNssai) {
+		subscribed, _ := sNssai.GetSubscribedSnssaiOk()
+		if reflect.DeepEqual(sNssai.GetSubscribedSnssai(), targetSNssai) {
 			return true
-		} else if sNssai.SubscribedSnssai.Sst == targetSNssai.Sst {
+		} else if subscribed.GetSst() == targetSNssai.GetSst() {
 			logger.ContextLog.Info("SST values match, SD values differ")
-			targetSNssai.Sd = sNssai.SubscribedSnssai.Sd
+			sd, _ := subscribed.GetSdOk()
+			targetSNssai.Sd = sd
 			return true
 		}
 	}
@@ -1302,10 +1308,10 @@ func (ue *AmfUe) GetNsiInformationFromSnssai(anType models.AccessType, snssai mo
 	defer ue.Mutex.Unlock()
 
 	for _, allowedSnssai := range ue.AllowedNssai[anType] {
-		if reflect.DeepEqual(allowedSnssai.AllowedSnssai, snssai) {
+		if reflect.DeepEqual(allowedSnssai.GetAllowedSnssai(), snssai) {
 			// TODO: select NsiInformation based on operator policy
-			if len(allowedSnssai.NsiInformationList) != 0 {
-				return &allowedSnssai.NsiInformationList[0]
+			if nsiInformationList := allowedSnssai.GetNsiInformationList(); len(nsiInformationList) != 0 {
+				return &nsiInformationList[0]
 			}
 		}
 	}
@@ -1326,7 +1332,7 @@ func (ue *AmfUe) TaiListInRegistrationArea(taiList []models.Tai, accessType mode
 
 func (ue *AmfUe) HasWildCardSubscribedDNN() bool {
 	for _, snssaiInfo := range ue.SmfSelectionData.GetSubscribedSnssaiInfos() {
-		for _, dnnInfo := range snssaiInfo.DnnInfos {
+		for _, dnnInfo := range snssaiInfo.GetDnnInfos() {
 			if *dnnInfo.GetDnn().String == "*" {
 				return true
 			}
@@ -1339,7 +1345,7 @@ func (ue *AmfUe) HasWildCardSubscribedDNN() bool {
 var supiRegexp = regexp.MustCompile("(?:imsi|supi)-([0-9]{5,15})")
 
 func (ue *AmfUe) SecurityContextIsValid() bool {
-	return ue.SecurityContextAvailable && ue.NgKsi.Ksi != nasMessage.NasKeySetIdentifierNoKeyIsAvailable && !ue.MacFailed
+	return ue.SecurityContextAvailable && ue.NgKsi.GetKsi() != nasMessage.NasKeySetIdentifierNoKeyIsAvailable && !ue.MacFailed
 }
 
 // Kamf Derivation function defined in TS 33.501 Annex A.7
@@ -1673,7 +1679,7 @@ func (subscription *AmfUeEventSubscription) snapshot() *AmfUeEventSubscription {
 	// in place, so that is the depth at which sharing matters.
 	if subscription.EventSubscription != nil {
 		events := *subscription.EventSubscription
-		events.EventList = slices.Clone(subscription.EventSubscription.EventList)
+		events.SetEventList(slices.Clone(subscription.EventSubscription.GetEventList()))
 		copied.EventSubscription = &events
 	}
 
@@ -1875,14 +1881,14 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 		ue.RoutingIndicator = ueContext.GetRoutingIndicator()
 	}
 
-	if ueContext.SubUeAmbr != nil {
+	if ueContext.HasSubUeAmbr() {
 		if ue.AccessAndMobilitySubscriptionData == nil {
 			ue.AccessAndMobilitySubscriptionData = models.NewAccessAndMobilitySubscriptionData()
 		}
 		if !ue.AccessAndMobilitySubscriptionData.HasSubscribedUeAmbr() {
-			ue.AccessAndMobilitySubscriptionData.SubscribedUeAmbr = models.NewAmbrWithDefaults()
+			ue.AccessAndMobilitySubscriptionData.SetSubscribedUeAmbr(*models.NewAmbrWithDefaults())
 		} else {
-			ue.AccessAndMobilitySubscriptionData.SubscribedUeAmbr = ueContext.SubUeAmbr
+			ue.AccessAndMobilitySubscriptionData.SetSubscribedUeAmbr(ueContext.GetSubUeAmbr())
 		}
 	}
 
@@ -1893,34 +1899,33 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 		ue.AccessAndMobilitySubscriptionData.SetRfspIndex(ueContext.GetSubRfsp())
 	}
 
-	if len(ueContext.RestrictedRatList) > 0 {
+	if len(ueContext.GetRestrictedRatList()) > 0 {
 		if ue.AccessAndMobilitySubscriptionData == nil {
 			ue.AccessAndMobilitySubscriptionData = models.NewAccessAndMobilitySubscriptionData()
 		}
-		ue.AccessAndMobilitySubscriptionData.RatRestrictions = ueContext.RestrictedRatList
+		ue.AccessAndMobilitySubscriptionData.SetRatRestrictions(ueContext.GetRestrictedRatList())
 	}
 
-	if len(ueContext.ForbiddenAreaList) > 0 {
+	if len(ueContext.GetForbiddenAreaList()) > 0 {
 		if ue.AccessAndMobilitySubscriptionData == nil {
 			ue.AccessAndMobilitySubscriptionData = models.NewAccessAndMobilitySubscriptionData()
 		}
-		ue.AccessAndMobilitySubscriptionData.ForbiddenAreas = ueContext.ForbiddenAreaList
+		ue.AccessAndMobilitySubscriptionData.SetForbiddenAreas(ueContext.GetForbiddenAreaList())
 	}
 
-	if ueContext.ServiceAreaRestriction != nil {
+	if ueContext.HasServiceAreaRestriction() {
 		if ue.AccessAndMobilitySubscriptionData == nil {
 			ue.AccessAndMobilitySubscriptionData = models.NewAccessAndMobilitySubscriptionData()
 		}
-		ue.AccessAndMobilitySubscriptionData.ServiceAreaRestriction = ueContext.ServiceAreaRestriction
+		ue.AccessAndMobilitySubscriptionData.SetServiceAreaRestriction(ueContext.GetServiceAreaRestriction())
 	}
 
-	if ueContext.SeafData != nil {
-		seafData := ueContext.SeafData
-
-		ue.NgKsi = seafData.NgKsi
-		if seafData.GetKeyAmf().KeyType.IsValid() {
-			if seafData.KeyAmf.KeyType == models.KEYAMFTYPE_KAMF {
-				ue.Kamf = seafData.KeyAmf.KeyVal
+	if seafData, ok := ueContext.GetSeafDataOk(); ok {
+		ue.NgKsi = seafData.GetNgKsi()
+		keyAmf, _ := seafData.GetKeyAmfOk()
+		if keyAmf.GetKeyType().IsValid() {
+			if keyAmf.GetKeyType() == models.KEYAMFTYPE_KAMF {
+				ue.Kamf = keyAmf.GetKeyVal()
 			}
 		}
 		if nh, err := hex.DecodeString(seafData.GetNh()); err != nil {
@@ -1940,16 +1945,16 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 		ue.AmPolicyUri = ueContext.GetPcfAmPolicyUri()
 	}
 
-	if len(ueContext.AmPolicyReqTriggerList) > 0 {
+	if len(ueContext.GetAmPolicyReqTriggerList()) > 0 {
 		if ue.AmPolicyAssociation == nil {
 			ue.AmPolicyAssociation = models.NewPolicyAssociationWithDefaults()
 		}
-		for _, trigger := range ueContext.AmPolicyReqTriggerList {
+		for _, trigger := range ueContext.GetAmPolicyReqTriggerList() {
 			switch trigger {
 			case models.POLICYREQTRIGGER_LOCATION_CHANGE:
-				ue.AmPolicyAssociation.Triggers = append(ue.AmPolicyAssociation.Triggers, models.REQUESTTRIGGER_LOC_CH)
+				ue.AmPolicyAssociation.SetTriggers(append(ue.AmPolicyAssociation.GetTriggers(), models.REQUESTTRIGGER_LOC_CH))
 			case models.POLICYREQTRIGGER_PRA_CHANGE:
-				ue.AmPolicyAssociation.Triggers = append(ue.AmPolicyAssociation.Triggers, models.REQUESTTRIGGER_PRA_CH)
+				ue.AmPolicyAssociation.SetTriggers(append(ue.AmPolicyAssociation.GetTriggers(), models.REQUESTTRIGGER_PRA_CH))
 			// PolicyReqTrigger in the openapi models in use has no SARI_CHANGE or
 			// RFSP_INDEX_CHANGE value, so there is nothing to map to SERV_AREA_CH / RFSP_CH.
 			default:
@@ -1959,28 +1964,28 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 		}
 	}
 
-	if len(ueContext.SessionContextList) > 0 {
-		for _, pduSessionContext := range ueContext.SessionContextList {
+	if len(ueContext.GetSessionContextList()) > 0 {
+		for _, pduSessionContext := range ueContext.GetSessionContextList() {
 			smContext := SmContext{
 				Mu:              new(sync.RWMutex),
-				PduSessionIDVal: pduSessionContext.PduSessionId,
-				SmContextRefVal: pduSessionContext.SmContextRef,
-				SnssaiVal:       pduSessionContext.SNssai,
-				DnnVal:          pduSessionContext.Dnn,
-				AccessTypeVal:   pduSessionContext.AccessType,
+				PduSessionIDVal: pduSessionContext.GetPduSessionId(),
+				SmContextRefVal: pduSessionContext.GetSmContextRef(),
+				SnssaiVal:       pduSessionContext.GetSNssai(),
+				DnnVal:          pduSessionContext.GetDnn(),
+				AccessTypeVal:   pduSessionContext.GetAccessType(),
 				HSmfIDVal:       pduSessionContext.GetHsmfId(),
 				VSmfIDVal:       pduSessionContext.GetVsmfId(),
 				NsInstanceVal:   pduSessionContext.GetNsInstance(),
 			}
-			ue.StoreSmContext(pduSessionContext.PduSessionId, &smContext)
+			ue.StoreSmContext(pduSessionContext.GetPduSessionId(), &smContext)
 		}
 	}
 
-	if len(ueContext.MmContextList) > 0 {
-		for _, mmContext := range ueContext.MmContextList {
-			if mmContext.AccessType == models.ACCESSTYPE__3_GPP_ACCESS {
-				if nasSecurityMode := mmContext.NasSecurityMode; nasSecurityMode != nil {
-					switch nasSecurityMode.IntegrityAlgorithm {
+	if len(ueContext.GetMmContextList()) > 0 {
+		for _, mmContext := range ueContext.GetMmContextList() {
+			if mmContext.GetAccessType() == models.ACCESSTYPE__3_GPP_ACCESS {
+				if nasSecurityMode, ok := mmContext.GetNasSecurityModeOk(); ok {
+					switch nasSecurityMode.GetIntegrityAlgorithm() {
 					case models.INTEGRITYALGORITHM_NIA0:
 						ue.IntegrityAlg = security.AlgIntegrity128NIA0
 					case models.INTEGRITYALGORITHM_NIA1:
@@ -1991,7 +1996,7 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 						ue.IntegrityAlg = security.AlgIntegrity128NIA3
 					}
 
-					switch nasSecurityMode.CipheringAlgorithm {
+					switch nasSecurityMode.GetCipheringAlgorithm() {
 					case models.CIPHERINGALGORITHM_NEA0:
 						ue.CipheringAlg = security.AlgCiphering128NEA0
 					case models.CIPHERINGALGORITHM_NEA1:
@@ -2028,18 +2033,16 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 				}
 			}
 
-			if mmContext.AllowedNssai != nil {
-				for _, snssai := range mmContext.AllowedNssai {
-					allowedSnssai := models.AllowedSnssai{
-						AllowedSnssai: snssai,
-					}
-					ue.AppendAllowedNssai(mmContext.AccessType, allowedSnssai)
+			if mmContext.HasAllowedNssai() {
+				for _, snssai := range mmContext.GetAllowedNssai() {
+					allowedSnssai := models.NewAllowedSnssai(snssai)
+					ue.AppendAllowedNssai(mmContext.GetAccessType(), *allowedSnssai)
 				}
 			}
 		}
 	}
-	if ueContext.TraceData.IsSet() {
-		ue.TraceData = ueContext.TraceData.Get()
+	if traceData, ok := ueContext.GetTraceDataOk(); ok {
+		ue.TraceData = traceData
 	}
 }
 
@@ -2191,7 +2194,7 @@ func (ueContext *AmfUe) buildKafkaSubscriberContext(accessType models.AccessType
 		kafkaSmCtxt.AmfNgapId = ranUe.AmfUeNgapId
 		kafkaSmCtxt.RanNgapId = ranUe.RanUeNgapId
 		kafkaSmCtxt.GnbId = ranUe.Ran.GnbId
-		kafkaSmCtxt.TacId = ranUe.Tai.Tac
+		kafkaSmCtxt.TacId = ranUe.Tai.GetTac()
 	}
 	kafkaSmCtxt.AmfSubState = string(ueContext.State[accessType].Current())
 	cmState := models.CMSTATE_IDLE

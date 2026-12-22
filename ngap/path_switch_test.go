@@ -1469,8 +1469,9 @@ func initialUeMessageFrom(t *testing.T, amfUe *context.AmfUe, ranUeNgapID int64,
 	t.Helper()
 
 	servedGuami := context.AMF_Self().ServedGuamiList[0]
-	_, setID, pointer := ngapConvert.AmfIdToNgap(servedGuami.AmfId)
-	amfUe.SetGuti(servedGuami.PlmnId.GetMcc() + servedGuami.PlmnId.GetMnc() + servedGuami.AmfId +
+	servedPlmn := servedGuami.GetPlmnId()
+	_, setID, pointer := ngapConvert.AmfIdToNgap(servedGuami.GetAmfId())
+	amfUe.SetGuti(servedPlmn.GetMcc() + servedPlmn.GetMnc() + servedGuami.GetAmfId() +
 		hex.EncodeToString(tmsi))
 
 	ies := []ngapType.InitialUEMessageIEs{

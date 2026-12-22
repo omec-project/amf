@@ -95,11 +95,12 @@ func TestUEContextTransferRequestSendsRegistrationRequestAsMultipart(t *testing.
 	if jsonData.GetAccessType() != models.ACCESSTYPE__3_GPP_ACCESS {
 		t.Fatalf("expected access type %s, got %s", models.ACCESSTYPE__3_GPP_ACCESS, jsonData.GetAccessType())
 	}
-	if jsonData.RegRequest == nil {
+	regRequest, ok := jsonData.GetRegRequestOk()
+	if !ok {
 		t.Fatal("expected registration request container")
 	}
-	if jsonData.RegRequest.N1MessageContent.GetContentId() != "n1Msg" {
-		t.Fatalf("expected N1 content id n1Msg, got %s", jsonData.RegRequest.N1MessageContent.GetContentId())
+	if n1MessageContent := regRequest.GetN1MessageContent(); n1MessageContent.GetContentId() != "n1Msg" {
+		t.Fatalf("expected N1 content id n1Msg, got %s", n1MessageContent.GetContentId())
 	}
 	receivedN1Message := receivedTransferRequest.GetBinaryDataN1Message()
 	if receivedN1Message == nil {
@@ -173,8 +174,8 @@ func TestUEContextTransferRequestDecodesMultipartSuccessResponse(t *testing.T) {
 		t.Fatal("expected UE radio capability to be preserved from multipart success response")
 	}
 	n2Info := response.GetUeRadioCapability()
-	if n2Info.NgapData.GetContentId() != "n2Info" {
-		t.Fatalf("unexpected content id %q", n2Info.NgapData.GetContentId())
+	if ngapData := n2Info.GetNgapData(); ngapData.GetContentId() != "n2Info" {
+		t.Fatalf("unexpected content id %q", ngapData.GetContentId())
 	}
 
 	if _, err = os.Stat(binaryN2Info.Name()); err != nil {

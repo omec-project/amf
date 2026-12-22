@@ -20,7 +20,7 @@ import (
 func AllowedNssaiToNgap(allowed []models.AllowedSnssai) ngapType.AllowedNSSAI {
 	result := ngapType.AllowedNSSAI{}
 	for _, snssai := range allowed {
-		result.List = append(result.List, ngapType.AllowedNSSAIItem{SNSSAI: SNssaiToNgap(snssai.AllowedSnssai)})
+		result.List = append(result.List, ngapType.AllowedNSSAIItem{SNSSAI: SNssaiToNgap(snssai.GetAllowedSnssai())})
 	}
 	return result
 }
@@ -42,13 +42,13 @@ func PlmnIdToModels(plmn ngapType.PLMNIdentity) (models.PlmnId, error) {
 		if !digits(mnc) {
 			return models.PlmnId{}, fmt.Errorf("invalid two-digit MNC in PLMNIdentity %q", encoded)
 		}
-		return models.PlmnId{Mcc: mcc, Mnc: mnc}, nil
+		return *models.NewPlmnId(mcc, mnc), nil
 	}
 	mnc := string([]byte{encoded[2], encoded[5], encoded[4]})
 	if !digits(mnc) {
 		return models.PlmnId{}, fmt.Errorf("invalid three-digit MNC in PLMNIdentity %q", encoded)
 	}
-	return models.PlmnId{Mcc: mcc, Mnc: mnc}, nil
+	return *models.NewPlmnId(mcc, mnc), nil
 }
 
 func digits(value string) bool {
@@ -82,7 +82,7 @@ func SNssaiToModels(snssai ngapType.SNSSAI) (models.Snssai, error) {
 	if len(snssai.SST.Value) != 1 {
 		return models.Snssai{}, fmt.Errorf("invalid S-NSSAI SST length %d", len(snssai.SST.Value))
 	}
-	result := models.Snssai{Sst: int32(snssai.SST.Value[0])}
+	result := *models.NewSnssai(int32(snssai.SST.Value[0]))
 	if snssai.SD != nil {
 		if len(snssai.SD.Value) != 3 {
 			return models.Snssai{}, fmt.Errorf("invalid S-NSSAI SD length %d", len(snssai.SD.Value))
@@ -111,7 +111,7 @@ func TaiToModels(tai ngapType.TAI) (models.Tai, error) {
 	if err != nil {
 		return models.Tai{}, fmt.Errorf("invalid TAI PLMN identity: %w", err)
 	}
-	return models.Tai{PlmnId: plmn, Tac: hex.EncodeToString(tai.TAC.Value)}, nil
+	return *models.NewTai(plmn, hex.EncodeToString(tai.TAC.Value)), nil
 }
 
 func RATRestrictionInformationToNgap(ratType models.RatType) ngapType.RATRestrictionInformation {
@@ -134,12 +134,13 @@ func RanIdToModels(ran ngapType.GlobalRANNodeID) (models.GlobalRanNodeId, error)
 			return result, fmt.Errorf("invalid GlobalGNBID PLMN identity: %w", err)
 		}
 		result.SetPlmnId(plmn)
-		result.GNbId = models.NewGNbIdWithDefaults()
+		gnbID := models.NewGNbIdWithDefaults()
 		if ran.GlobalGNBID.GNBID.Present == ngapType.GNBIDPresentGNBID {
 			value := ran.GlobalGNBID.GNBID.GNBID
-			result.GNbId.SetBitLength(int32(value.BitLength))
-			result.GNbId.SetGNBValue(ngapConvert.BitStringToHex(value))
+			gnbID.SetBitLength(int32(value.BitLength))
+			gnbID.SetGNBValue(ngapConvert.BitStringToHex(value))
 		}
+		result.SetGNbId(*gnbID)
 	case ngapType.GlobalRANNodeIDPresentGlobalNgENBID:
 		plmn, err := PlmnIdToModels(ran.GlobalNgENBID.PLMNIdentity)
 		if err != nil {
@@ -193,7 +194,7 @@ func TraceDataToNgap(traceData models.TraceData, trsr string) (ngapType.TraceAct
 	if err != nil || len(traceID) != 3 {
 		return result, fmt.Errorf("invalid trace reference ID %q", parts[1])
 	}
-	plmn := models.PlmnId{Mcc: parts[0][:3], Mnc: parts[0][3:]}
+	plmn := *models.NewPlmnId(parts[0][:3], parts[0][3:])
 	plmnValue := PlmnIdToNgap(plmn).Value
 	if len(plmnValue) != 3 {
 		return result, fmt.Errorf("invalid trace reference PLMN %q", parts[0])

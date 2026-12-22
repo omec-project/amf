@@ -29,7 +29,7 @@ func TestAmfRanFindByRanIDMixedPool(t *testing.T) {
 	ngeNbTarget, n3iwfTarget := ngeNbValue, n3iwfValue
 	plmn := models.PlmnId{Mcc: "208", Mnc: "93"}
 	for _, r := range []*AmfRan{gnb, ngeNb, n3iwf} {
-		r.RanId.PlmnId = plmn
+		r.RanId.SetPlmnId(plmn)
 	}
 	tests := []struct {
 		name   string

@@ -52,7 +52,7 @@ func HTTPCancelRelocateUEContext(c *gin.Context) {
 func HTTPCreateUEContext(c *gin.Context) {
 	logger.CommLog.Infoln("Handle Put /ue-contexts/:ueContextId")
 	var createUeContextRequest models.CreateUEContextRequest
-	createUeContextRequest.JsonData = models.NewUeContextCreateDataWithDefaults()
+	createUeContextRequest.SetJsonData(*models.NewUeContextCreateDataWithDefaults())
 
 	requestBody, err := c.GetRawData()
 	if err != nil {
@@ -66,7 +66,8 @@ func HTTPCreateUEContext(c *gin.Context) {
 	s := strings.Split(contentType, ";")
 	switch s[0] {
 	case applicationJson:
-		err = openapi.Decode(createUeContextRequest.JsonData, requestBody, contentType)
+		createUeContextData, _ := createUeContextRequest.GetJsonDataOk()
+		err = openapi.Decode(createUeContextData, requestBody, contentType)
 	case multipartRelated:
 		err = openapi.Decode(&createUeContextRequest, requestBody, contentType)
 	default:
@@ -231,7 +232,7 @@ func HTTPRelocateUEContext(c *gin.Context) {
 func HTTPUEContextTransfer(c *gin.Context) {
 	logger.CommLog.Infoln("Handle Post /ue-contexts/:ueContextId/transfer")
 	var ueContextTransferRequest models.UEContextTransferRequest
-	ueContextTransferRequest.JsonData = models.NewUeContextTransferReqDataWithDefaults()
+	ueContextTransferRequest.SetJsonData(*models.NewUeContextTransferReqDataWithDefaults())
 
 	requestBody, err := c.GetRawData()
 	if err != nil {
@@ -245,7 +246,8 @@ func HTTPUEContextTransfer(c *gin.Context) {
 	s := strings.Split(contentType, ";")
 	switch s[0] {
 	case applicationJson:
-		err = openapi.Decode(ueContextTransferRequest.JsonData, requestBody, contentType)
+		ueContextTransferReqData, _ := ueContextTransferRequest.GetJsonDataOk()
+		err = openapi.Decode(ueContextTransferReqData, requestBody, contentType)
 	case multipartRelated:
 		err = openapi.Decode(&ueContextTransferRequest, requestBody, contentType)
 	}

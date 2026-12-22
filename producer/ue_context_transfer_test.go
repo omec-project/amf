@@ -41,7 +41,7 @@ func TestTransferredReleaseSkipsASessionWithNoSmContext(t *testing.T) {
 		t.Fatalf("registrationStatusUpdateProcedure() problem details = %+v, want none", problemDetails)
 	}
 
-	if rsp == nil || !rsp.RegStatusTransferComplete {
+	if rsp == nil || !rsp.GetRegStatusTransferComplete() {
 		t.Errorf("registrationStatusUpdateProcedure() = %+v, want the transfer reported complete", rsp)
 	}
 }

@@ -106,7 +106,7 @@ func serveTACs(t *testing.T, tacs ...string) {
 func tacsOf(list []context.SupportedTAI) []string {
 	tacs := make([]string, 0, len(list))
 	for _, supported := range list {
-		tacs = append(tacs, supported.Tai.Tac)
+		tacs = append(tacs, supported.Tai.GetTac())
 	}
 
 	return tacs

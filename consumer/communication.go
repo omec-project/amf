@@ -30,7 +30,7 @@ func BuildUeContextModel(ue *amf_context.AmfUe) (ueContext models.UeContext) {
 	ueContext.SetSupiUnauthInd(ue.UnauthenticatedSupi)
 
 	if ue.GetGpsi() != "" {
-		ueContext.GpsiList = append(ueContext.GpsiList, ue.GetGpsi())
+		ueContext.SetGpsiList(append(ueContext.GetGpsiList(), ue.GetGpsi()))
 	}
 
 	if ue.GetPei() != "" {
@@ -67,20 +67,19 @@ func BuildUeContextModel(ue *amf_context.AmfUe) (ueContext models.UeContext) {
 	}
 
 	if ue.AmPolicyAssociation != nil {
-		if len(ue.AmPolicyAssociation.Triggers) > 0 {
-			ueContext.AmPolicyReqTriggerList = buildAmPolicyReqTriggers(ue.AmPolicyAssociation.Triggers)
+		if len(ue.AmPolicyAssociation.GetTriggers()) > 0 {
+			ueContext.SetAmPolicyReqTriggerList(buildAmPolicyReqTriggers(ue.AmPolicyAssociation.GetTriggers()))
 		}
 	}
 
 	for _, eventSub := range ue.GetEventSubscriptions() {
 		if eventSub.EventSubscription != nil {
-			ueContext.EventSubscriptionList = append(ueContext.EventSubscriptionList, *eventSub.EventSubscription)
+			ueContext.SetEventSubscriptionList(append(ueContext.GetEventSubscriptionList(), *eventSub.EventSubscription))
 		}
 	}
 
 	if ue.TraceData != nil {
-		traceData := models.NewNullableTraceData(ue.TraceData)
-		ueContext.TraceData = *traceData
+		ueContext.SetTraceData(*ue.TraceData)
 	}
 	return ueContext
 }
@@ -117,10 +116,7 @@ func UEContextTransferRequest(
 		attribute.String("ue.plmn.id", ue.PlmnId.GetMcc()+ue.PlmnId.GetMnc()),
 	)
 
-	ueContextTransferReqData := models.UeContextTransferReqData{
-		Reason:     transferReason,
-		AccessType: accessType,
-	}
+	ueContextTransferReqData := models.NewUeContextTransferReqData(transferReason, accessType)
 	var regRequestFile *os.File
 
 	if transferReason == models.TRANSFERREASON_INIT_REG || transferReason == models.TRANSFERREASON_MOBI_REG {
@@ -136,9 +132,7 @@ func UEContextTransferRequest(
 			defer regRequestFile.Close()
 		}
 
-		ueContextTransferReqData.RegRequest = models.NewN1MessageContainer(models.N1MESSAGECLASS__5_GMM, models.RefToBinaryData{
-			ContentId: "n1Msg",
-		})
+		ueContextTransferReqData.SetRegRequest(*models.NewN1MessageContainer(models.N1MESSAGECLASS__5_GMM, *models.NewRefToBinaryData("n1Msg")))
 	}
 
 	// guti format is defined at TS 29.518 Table 6.1.3.2.2-1 5g-guti-[0-9]{5,6}[0-9a-fA-F]{14}
@@ -152,11 +146,11 @@ func UEContextTransferRequest(
 	contentType := "application/json"
 	if regRequestFile != nil {
 		ueContextTransferRequest := models.NewUEContextTransferRequest()
-		ueContextTransferRequest.SetJsonData(ueContextTransferReqData)
+		ueContextTransferRequest.SetJsonData(*ueContextTransferReqData)
 		ueContextTransferRequest.SetBinaryDataN1Message(regRequestFile)
 		contentType, err = openapi.MultipartEncode(ueContextTransferRequest, requestBody)
 	} else {
-		requestBody, err = openapi.SetBody(ueContextTransferReqData, contentType)
+		requestBody, err = openapi.SetBody(*ueContextTransferReqData, contentType)
 	}
 	if err != nil {
 		return ueContextTransferRspData, problemDetails, err
@@ -181,8 +175,8 @@ func UEContextTransferRequest(
 		if err = decodeSuccessResponseBody(httpResp, ueContextTransferResponse); err != nil {
 			return ueContextTransferRspData, problemDetails, err
 		}
-		if ueContextTransferResponse.JsonData != nil {
-			ueContextTransferRspData = ueContextTransferResponse.JsonData
+		if jsonData, ok := ueContextTransferResponse.GetJsonDataOk(); ok {
+			ueContextTransferRspData = jsonData
 		}
 		logger.ConsumerLog.Debugf("UeContextTransferRspData: %+v", ueContextTransferRspData)
 		return ueContextTransferRspData, problemDetails, nil
@@ -233,7 +227,7 @@ func RegistrationStatusUpdate(ctx context.Context, ue *amf_context.AmfUe, reques
 		}()
 	}
 	if localErr == nil {
-		regStatusTransferComplete = res.RegStatusTransferComplete
+		regStatusTransferComplete = res.GetRegStatusTransferComplete()
 	} else if httpResp != nil {
 		if httpResp.Status != localErr.Error() {
 			err = localErr

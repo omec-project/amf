@@ -352,9 +352,9 @@ func transport5GSMMessage(
 
 		smCtx = context.NewSmContext(pduID)
 		smCtx.SetAccessType(anType)
-		smCtx.SetSmfID(ueInSmf.SmfInstanceId)
-		smCtx.SetDnn(ueInSmf.Dnn)
-		smCtx.SetPlmnID(ueInSmf.PlmnId)
+		smCtx.SetSmfID(ueInSmf.GetSmfInstanceId())
+		smCtx.SetDnn(ueInSmf.GetDnn())
+		smCtx.SetPlmnID(ueInSmf.GetPlmnId())
 		ue.StoreSmContext(pduID, smCtx)
 
 		return forward5GSMMessageToSMF(ctx, ue, anType, pduID, smCtx, smMsg)
@@ -475,7 +475,8 @@ func releaseDuplicatePDUSession(
 		return fmt.Errorf("could not read N2 SM information: %w", err)
 	}
 	if n2 != nil {
-		switch resp.JsonData.GetN2SmInfoType() {
+		jsonData, _ := resp.GetJsonDataOk()
+		switch jsonData.GetN2SmInfoType() {
 		case models.N2SMINFOTYPE_PDU_RES_REL_CMD:
 			ue.GmmLog.Debugln("AMF transfer NGAP PDU session resource release command from SMF")
 			var list ngapType.PDUSessionResourceToReleaseListRelCmd
@@ -491,7 +492,7 @@ func pickSnssai(ulNasTransport *nasMessage.ULNASTransport, ue *context.AmfUe, an
 		return nasconv.SnssaiToModels(ulNasTransport.SNSSAI), nil
 	}
 	if allowed := ue.GetAllowedNssai(anType); len(allowed) > 0 {
-		return allowed[0].AllowedSnssai, nil
+		return allowed[0].GetAllowedSnssai(), nil
 	}
 	return models.Snssai{}, errors.New("ue doesn't have allowedNssai")
 }
@@ -504,7 +505,7 @@ func pickDNN(ulNasTransport *nasMessage.ULNASTransport, ue *context.AmfUe, snssa
 	if ue.SmfSelectionData != nil {
 		key := util.SnssaiModelsToHex(snssai)
 		if info, ok := ue.SmfSelectionData.GetSubscribedSnssaiInfos()[key]; ok {
-			for _, d := range info.DnnInfos {
+			for _, d := range info.GetDnnInfos() {
 				if d.GetDefaultDnnIndicator() {
 					return *d.GetDnn().String
 				}
@@ -554,13 +555,14 @@ func forward5GSMMessageToSMF(
 		return nil
 	} else if errResponse != nil {
 		errJSON := errResponse.GetJsonData()
+		errDetail := errJSON.GetError()
 		n1Msg, err := util.ReadAndCleanupBinaryTempFile(errResponse.GetBinaryDataN1SmMessage())
 		if err != nil {
 			ue.GmmLog.Errorf("could not read N1 SM message: %v", err)
 			return fmt.Errorf("could not read N1 SM message: %w", err)
 		}
 		ue.GmmLog.Warnf("PDU Session Modification Procedure is rejected by SMF[pduSessionId:%d], Error[%s]",
-			pduSessionID, errJSON.Error.GetCause())
+			pduSessionID, errDetail.GetCause())
 		if len(n1Msg) > 0 {
 			sendDLNASTransport(ue.GetRanUe(accessType), accessType, nasMessage.PayloadContainerTypeN1SMInfo,
 				n1Msg, pduSessionID, 0, nil, 0)
@@ -592,7 +594,7 @@ func forward5GSMMessageToSMF(
 			}
 		}
 
-		if response.BinaryDataN2SmInformation != nil {
+		if response.HasBinaryDataN2SmInformation() {
 			ue.GmmLog.Debugf("Receive N2 SM Information[%s] from SMF", responseData)
 			switch responseData.GetN2SmInfoType() {
 			case models.N2SMINFOTYPE_PDU_RES_MOD_REQ:
@@ -766,15 +768,15 @@ func HandleRegistrationRequest(ctx ctxt.Context, ue *context.AmfUe, anType model
 	// NgKsi: TS 24.501 9.11.3.32
 	switch registrationRequest.GetTSC() {
 	case nasMessage.TypeOfSecurityContextFlagNative:
-		ue.NgKsi.Tsc = models.SCTYPE_NATIVE
+		ue.NgKsi.SetTsc(models.SCTYPE_NATIVE)
 	case nasMessage.TypeOfSecurityContextFlagMapped:
-		ue.NgKsi.Tsc = models.SCTYPE_MAPPED
+		ue.NgKsi.SetTsc(models.SCTYPE_MAPPED)
 	}
-	ue.NgKsi.Ksi = int32(registrationRequest.NgksiAndRegistrationType5GS.GetNasKeySetIdentifiler())
-	if ue.NgKsi.Tsc == models.SCTYPE_NATIVE && ue.NgKsi.Ksi != 7 {
+	ue.NgKsi.SetKsi(int32(registrationRequest.NgksiAndRegistrationType5GS.GetNasKeySetIdentifiler()))
+	if ue.NgKsi.GetTsc() == models.SCTYPE_NATIVE && ue.NgKsi.GetKsi() != 7 {
 	} else {
-		ue.NgKsi.Tsc = models.SCTYPE_NATIVE
-		ue.NgKsi.Ksi = 0
+		ue.NgKsi.SetTsc(models.SCTYPE_NATIVE)
+		ue.NgKsi.SetKsi(0)
 	}
 
 	// Copy UserLocation from ranUe. The setters take identityMu, because the
@@ -796,9 +798,9 @@ func HandleRegistrationRequest(ctx ctxt.Context, ue *context.AmfUe, anType model
 	switch anType {
 	case models.ACCESSTYPE__3_GPP_ACCESS:
 		switch {
-		case ranUe.Location.NrLocation != nil:
+		case ranUe.Location.HasNrLocation():
 			ratType = models.RATTYPE_NR
-		case ranUe.Location.EutraLocation != nil:
+		case ranUe.Location.HasEutraLocation():
 			ratType = models.RATTYPE_EUTRA
 		}
 	case models.ACCESSTYPE_NON_3_GPP_ACCESS:
@@ -809,7 +811,7 @@ func HandleRegistrationRequest(ctx ctxt.Context, ue *context.AmfUe, anType model
 	// TAC at NGSetup, upgrade the generic NR RatType to the orbit-specific
 	// value (NR_LEO/NR_MEO/NR_GEO/NR_OTHER_SAT) per 3GPP TS 29.571.
 	if ratType == models.RATTYPE_NR && ranUe.Ran != nil {
-		if ratInfo := ranUe.Ran.RatInformationForTAC(ranUe.Tai.Tac); ratInfo != nil {
+		if ratInfo := ranUe.Ran.RatInformationForTAC(ranUe.Tai.GetTac()); ratInfo != nil {
 			switch ratInfo.Value {
 			case ngapType.RATInformationPresentNRLEO:
 				ratType = models.RATTYPE_NR_LEO
@@ -828,7 +830,7 @@ func HandleRegistrationRequest(ctx ctxt.Context, ue *context.AmfUe, anType model
 	taiList := make([]models.Tai, len(amfSelf.SupportTaiLists))
 	copy(taiList, amfSelf.SupportTaiLists)
 	for i := range taiList {
-		taiList[i].Tac = util.TACConfigToModels(taiList[i].Tac)
+		taiList[i].SetTac(util.TACConfigToModels(taiList[i].GetTac()))
 	}
 	if !context.InTaiList(ue.Tai, taiList) {
 		gmm_message.SendRegistrationReject(ranUe, nasMessage.Cause5GMMTrackingAreaNotAllowed, "")
@@ -867,7 +869,7 @@ func HandleRegistrationRequest(ctx ctxt.Context, ue *context.AmfUe, anType model
 		ueContextTransferRspData, problemDetails, err := consumer.UEContextTransferRequest(ctx, ue, anType, transferReason)
 		if problemDetails != nil {
 			if problemDetails.GetCause() == "INTEGRITY_CHECK_FAIL" || problemDetails.GetCause() == "CONTEXT_NOT_FOUND" {
-				ue.GmmLog.Warnf("Can not retrieve UE Context from old AMF[Cause: %s]", problemDetails.Cause)
+				ue.GmmLog.Warnf("Can not retrieve UE Context from old AMF[Cause: %s]", problemDetails.GetCause())
 			} else {
 				ue.GmmLog.Warnf("UE Context Transfer Request Failed Problem[%+v]", problemDetails)
 			}
@@ -960,11 +962,9 @@ func HandleInitialRegistration(ctx ctxt.Context, ue *context.AmfUe, anType model
 	// TODO (step 10 optional): send Namf_Communication_RegistrationCompleteNotify to old AMF if need
 	if ue.ServingAmfChanged {
 		// If the AMF has changed the new AMF notifies the old AMF that the registration of the UE in the new AMF is completed
-		req := models.UeRegStatusUpdateReqData{
-			TransferStatus: models.UECONTEXTTRANSFERSTATUS_TRANSFERRED,
-		}
+		req := models.NewUeRegStatusUpdateReqData(models.UECONTEXTTRANSFERSTATUS_TRANSFERRED)
 		// TODO: based on locol policy, decide if need to change serving PCF for UE
-		regStatusTransferComplete, problemDetails, err := consumer.RegistrationStatusUpdate(ctx, ue, req)
+		regStatusTransferComplete, problemDetails, err := consumer.RegistrationStatusUpdate(ctx, ue, *req)
 		if problemDetails != nil {
 			ue.GmmLog.Errorf("Registration Status Update Failed Problem[%+v]", problemDetails)
 		} else if err != nil {
@@ -1002,11 +1002,11 @@ func HandleInitialRegistration(ctx ctxt.Context, ue *context.AmfUe, anType model
 		} else {
 			// select the first PCF, TODO: select base on other info
 			var pcfUri string
-			for _, nfProfile := range resp.NfInstances {
+			for _, nfProfile := range resp.GetNfInstances() {
 				pcfUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NPCF_AM_POLICY_CONTROL,
 					models.NFSERVICESTATUS_REGISTERED)
 				if pcfUri != "" {
-					ue.PcfId = nfProfile.NfInstanceId
+					ue.PcfId = nfProfile.GetNfInstanceId()
 					break
 				}
 			}
@@ -1037,12 +1037,12 @@ func HandleInitialRegistration(ctx ctxt.Context, ue *context.AmfUe, anType model
 
 	// Service Area Restriction are applicable only to 3GPP access
 	if anType == models.ACCESSTYPE__3_GPP_ACCESS {
-		if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.ServAreaRes != nil {
-			servAreaRes := ue.AmPolicyAssociation.ServAreaRes
+		if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.HasServAreaRes() {
+			servAreaRes, _ := ue.AmPolicyAssociation.GetServAreaResOk()
 			if servAreaRes.GetRestrictionType() == models.RESTRICTIONTYPE_ALLOWED_AREAS {
 				numOfallowedTAs := 0
-				for _, area := range servAreaRes.Areas {
-					numOfallowedTAs += len(area.Tacs)
+				for _, area := range servAreaRes.GetAreas() {
+					numOfallowedTAs += len(area.GetTacs())
 				}
 				// if numOfallowedTAs < int(servAreaRes.MaxNumOfTAs) {
 				// 	TODO: based on AMF Policy, assign additional allowed area for UE,
@@ -1177,12 +1177,13 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 		allowReEstablishPduSession := true
 
 		// determines that the UE is in non-allowed area or is not in allowed area
-		if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.ServAreaRes != nil {
-			switch ue.AmPolicyAssociation.ServAreaRes.GetRestrictionType() {
+		if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.HasServAreaRes() {
+			servAreaRes, _ := ue.AmPolicyAssociation.GetServAreaResOk()
+			switch servAreaRes.GetRestrictionType() {
 			case models.RESTRICTIONTYPE_ALLOWED_AREAS:
-				allowReEstablishPduSession = context.TacInAreas(ue.Tai.Tac, ue.AmPolicyAssociation.ServAreaRes.Areas)
+				allowReEstablishPduSession = context.TacInAreas(ue.Tai.GetTac(), servAreaRes.GetAreas())
 			case models.RESTRICTIONTYPE_NOT_ALLOWED_AREAS:
-				allowReEstablishPduSession = !context.TacInAreas(ue.Tai.Tac, ue.AmPolicyAssociation.ServAreaRes.Areas)
+				allowReEstablishPduSession = !context.TacInAreas(ue.Tai.GetTac(), servAreaRes.GetAreas())
 			}
 		}
 
@@ -1205,8 +1206,10 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 							reactivationResult[pduSessionId] = true
 							errPduSessionId = append(errPduSessionId, uint8(pduSessionId))
 							cause := nasMessage.Cause5GMMProtocolErrorUnspecified
-							if errResponse != nil && errResponse.JsonData != nil {
-								switch errResponse.JsonData.Error.GetCause() {
+							if errResponse != nil && errResponse.HasJsonData() {
+								errJSON, _ := errResponse.GetJsonDataOk()
+								errDetail := errJSON.GetError()
+								switch errDetail.GetCause() {
 								case OUT_OF_LADN_SERVICE_AREA:
 									cause = nasMessage.Cause5GMMLADNNotAvailable
 								case PRIORITIZED_SERVICES_ONLY:
@@ -1278,7 +1281,7 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 		allowedPsis := nasConvert.PSIToBooleanArray(registrationRequest.AllowedPDUSessionStatus.Buffer)
 		n1n2Message := ue.N1N2Message
 		if n1n2Message != nil {
-			requestData := n1n2Message.Request.JsonData
+			requestData, _ := n1n2Message.Request.GetJsonDataOk()
 
 			// Take the payloads captured when the message was stored. Re-reading the
 			// request's binary fields returns nothing and no error, so an empty
@@ -1339,8 +1342,10 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 						reactivationResult[requestData.GetPduSessionId()] = true
 						errPduSessionId = append(errPduSessionId, uint8(requestData.GetPduSessionId()))
 						cause := nasMessage.Cause5GMMProtocolErrorUnspecified
-						if errRes != nil && errRes.JsonData != nil {
-							switch errRes.JsonData.Error.GetCause() {
+						if errRes != nil && errRes.HasJsonData() {
+							errJSON, _ := errRes.GetJsonDataOk()
+							errDetail := errJSON.GetError()
+							switch errDetail.GetCause() {
 							case OUT_OF_LADN_SERVICE_AREA:
 								cause = nasMessage.Cause5GMMLADNNotAvailable
 							case PRIORITIZED_SERVICES_ONLY:
@@ -1353,8 +1358,9 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 					} else {
 						smContext.SetUserLocation(ue.GetLocation())
 						smContext.SetAccessType(models.ACCESSTYPE__3_GPP_ACCESS)
+						responseJSON, _ := response.GetJsonDataOk()
 						if response.GetBinaryDataN2SmInformation() != nil &&
-							response.JsonData.GetN2SmInfoType() == models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
+							responseJSON.GetN2SmInfoType() == models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
 							binaryDataN2SmInformation, readErr := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
 							if readErr != nil {
 								ue.GmmLog.Errorf("could not read N2 SM information: %+v", readErr)
@@ -1371,26 +1377,25 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 			} else if smInfo.N2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_SETUP_REQ {
 				var nasPdu []byte
 				if n1Msg != nil {
-					pduSessionId := uint8(smInfo.PduSessionId)
+					pduSessionId := uint8(smInfo.GetPduSessionId())
 					nasPdu, err = gmm_message.BuildDLNASTransport(ue, anType, nasMessage.PayloadContainerTypeN1SMInfo,
 						n1Msg, pduSessionId, nil, nil, 0)
 					if err != nil {
 						return err
 					}
 				}
-				ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.PduSessionId,
+				ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(),
 					*smInfo.SNssai, nasPdu, n2Info)
 			}
 		}
 	}
 
 	if ue.LocationChanged && ue.RequestTriggerLocationChange {
-		updateReq := models.PolicyAssociationUpdateRequest{}
-		updateReq.Triggers = append(updateReq.Triggers, models.REQUESTTRIGGER_LOC_CH)
+		updateReq := models.NewPolicyAssociationUpdateRequest()
+		updateReq.SetTriggers(append(updateReq.GetTriggers(), models.REQUESTTRIGGER_LOC_CH))
 		// A copy, not &ue.Location: that field is guarded by identityMu and read from other goroutines.
-		location := ue.GetLocation()
-		updateReq.UserLoc = &location
-		problemDetails, err := consumer.AMPolicyControlUpdate(ctx, ue, updateReq)
+		updateReq.SetUserLoc(ue.GetLocation())
+		problemDetails, err := consumer.AMPolicyControlUpdate(ctx, ue, *updateReq)
 		if problemDetails != nil {
 			ue.GmmLog.Errorf("AM Policy Control Update Failed Problem[%+v]", problemDetails)
 		} else if err != nil {
@@ -1452,15 +1457,9 @@ func storeLastVisitedRegisteredTAI(ue *context.AmfUe, lastVisitedRegisteredTAI *
 		nasTac := lastVisitedRegisteredTAI.GetTAC()
 		tac := hex.EncodeToString(nasTac[:])
 
-		tai := models.Tai{
-			PlmnId: models.PlmnId{
-				Mcc: plmnID[:3],
-				Mnc: plmnID[3:],
-			},
-			Tac: tac,
-		}
+		tai := models.NewTai(*models.NewPlmnId(plmnID[:3], plmnID[3:]), tac)
 
-		ue.LastVisitedRegisteredTai = tai
+		ue.LastVisitedRegisteredTai = *tai
 		ue.GmmLog.Debugf("Ue Last Visited Registered Tai; %v", ue.LastVisitedRegisteredTai)
 	}
 }
@@ -1504,8 +1503,8 @@ func communicateWithUDM(ctx ctxt.Context, ue *context.AmfUe, accessType models.A
 	}
 
 	var uecmUri, sdmUri string
-	for _, nfProfile := range resp.NfInstances {
-		ue.UdmId = nfProfile.NfInstanceId
+	for _, nfProfile := range resp.GetNfInstances() {
+		ue.UdmId = nfProfile.GetNfInstanceId()
 		uecmUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NUDM_UECM, models.NFSERVICESTATUS_REGISTERED)
 		sdmUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NUDM_SDM, models.NFSERVICESTATUS_REGISTERED)
 		if uecmUri != "" && sdmUri != "" {
@@ -1664,10 +1663,8 @@ func handleRequestedNssai(ctx ctxt.Context, ue *context.AmfUe, registrationReque
 			}
 
 			// Step 5: Initial AMF send Namf_Communication_RegistrationCompleteNotify to old AMF
-			req := models.UeRegStatusUpdateReqData{
-				TransferStatus: models.UECONTEXTTRANSFERSTATUS_NOT_TRANSFERRED,
-			}
-			_, problemDetails, err = consumer.RegistrationStatusUpdate(ctx, ue, req)
+			req := models.NewUeRegStatusUpdateReqData(models.UECONTEXTTRANSFERSTATUS_NOT_TRANSFERRED)
+			_, problemDetails, err = consumer.RegistrationStatusUpdate(ctx, ue, *req)
 			if problemDetails != nil {
 				ue.GmmLog.Errorf("Registration Status Update Failed Problem[%+v]", problemDetails)
 			} else if err != nil {
@@ -1692,25 +1689,19 @@ func handleRequestedNssai(ctx ctxt.Context, ue *context.AmfUe, registrationReque
 						return request
 					}
 					guami := amfSelf.ServedGuamiList[0]
-					targetAmfPlmnId := models.PlmnId{
-						Mcc: targetAmfSetToken[0],
-						Mnc: targetAmfSetToken[1],
-					}
+					targetAmfPlmnId := models.NewPlmnId(targetAmfSetToken[0], targetAmfSetToken[1])
 
-					if !reflect.DeepEqual(guami.PlmnId, targetAmfPlmnId) {
-						request = request.TargetPlmnList([]models.PlmnId{targetAmfPlmnId})
-						plmnId := models.PlmnId{
-							Mcc: guami.PlmnId.GetMcc(),
-							Mnc: guami.PlmnId.GetMnc(),
-						}
-						request = request.RequesterPlmnList([]models.PlmnId{plmnId})
+					if guamiPlmnId := guami.GetPlmnId(); !reflect.DeepEqual(guamiPlmnId, *targetAmfPlmnId) {
+						request = request.TargetPlmnList([]models.PlmnId{*targetAmfPlmnId})
+						plmnId := models.NewPlmnId(guamiPlmnId.GetMcc(), guamiPlmnId.GetMnc())
+						request = request.RequesterPlmnList([]models.PlmnId{*plmnId})
 					}
 
 					request = request.AmfRegionId(targetAmfSetToken[2])
 					request = request.AmfSetId(targetAmfSetToken[3])
-				} else if len(netwotkSliceInfo.CandidateAmfList) > 0 {
+				} else if candidateAmfList := netwotkSliceInfo.GetCandidateAmfList(); len(candidateAmfList) > 0 {
 					// TODO: select candidate Amf based on local poilcy
-					request = request.TargetNfInstanceId(netwotkSliceInfo.CandidateAmfList[0])
+					request = request.TargetNfInstanceId(candidateAmfList[0])
 				}
 
 				return request
@@ -1734,11 +1725,11 @@ func handleRequestedNssai(ctx ctxt.Context, ue *context.AmfUe, registrationReque
 				registerContext.SetAnN2IPv4Addr(ranUe.Ran.GnbIp)
 				registerContext.SetAllowedNssai(*allowedNssai)
 
-				if len(ue.NetworkSliceInfo.RejectedNssaiInPlmn) > 0 {
-					registerContext.SetRejectedNssaiInPlmn(ue.NetworkSliceInfo.RejectedNssaiInPlmn)
+				if rejectedNssaiInPlmn := ue.NetworkSliceInfo.GetRejectedNssaiInPlmn(); len(rejectedNssaiInPlmn) > 0 {
+					registerContext.SetRejectedNssaiInPlmn(rejectedNssaiInPlmn)
 				}
-				if len(ue.NetworkSliceInfo.RejectedNssaiInTa) > 0 {
-					registerContext.SetRejectedNssaiInTa(ue.NetworkSliceInfo.RejectedNssaiInTa)
+				if rejectedNssaiInTa := ue.NetworkSliceInfo.GetRejectedNssaiInTa(); len(rejectedNssaiInTa) > 0 {
+					registerContext.SetRejectedNssaiInTa(rejectedNssaiInTa)
 				}
 
 				var n1Message bytes.Buffer
@@ -1759,10 +1750,8 @@ func handleRequestedNssai(ctx ctxt.Context, ue *context.AmfUe, registrationReque
 		for _, snssai := range ue.SubscribedNssai {
 			if snssai.GetDefaultIndication() {
 				if amfSelf.InPlmnSupportList(snssai.GetSubscribedSnssai()) {
-					allowedSnssai := models.AllowedSnssai{
-						AllowedSnssai: snssai.GetSubscribedSnssai(),
-					}
-					ue.AppendAllowedNssai(anType, allowedSnssai)
+					allowedSnssai := models.NewAllowedSnssai(snssai.GetSubscribedSnssai())
+					ue.AppendAllowedNssai(anType, *allowedSnssai)
 				}
 			}
 		}
@@ -1778,19 +1767,20 @@ func rebuildAllowedNssaiFromRequested(
 	ue.SetAllowedNssai(anType, nil)
 
 	for _, requestedSnssai := range requestedNssai {
-		if !ue.InSubscribedNssai(&requestedSnssai.ServingSnssai) {
+		servingSnssai, _ := requestedSnssai.GetServingSnssaiOk()
+		if !ue.InSubscribedNssai(servingSnssai) {
 			return true
 		}
 
-		allowedSnssai := models.AllowedSnssai{
-			AllowedSnssai: models.Snssai{
-				Sst: requestedSnssai.ServingSnssai.Sst,
-				Sd:  requestedSnssai.ServingSnssai.Sd,
-			},
-			MappedHomeSnssai: &requestedSnssai.HomeSnssai,
-		}
-		if !ue.InAllowedNssai(allowedSnssai.AllowedSnssai, anType) {
-			ue.AppendAllowedNssai(anType, allowedSnssai)
+		// A literal, not models.NewSnssai: Sd is copied as a pointer that may be nil.
+		sd, _ := servingSnssai.GetSdOk()
+		allowedSnssai := models.NewAllowedSnssai(models.Snssai{
+			Sst: servingSnssai.GetSst(),
+			Sd:  sd,
+		})
+		allowedSnssai.SetMappedHomeSnssai(requestedSnssai.GetHomeSnssai())
+		if !ue.InAllowedNssai(allowedSnssai.GetAllowedSnssai(), anType) {
+			ue.AppendAllowedNssai(anType, *allowedSnssai)
 		}
 	}
 
@@ -1994,8 +1984,8 @@ func AuthenticationProcedure(ctx ctxt.Context, ue *context.AmfUe, accessType mod
 
 	// select the first AUSF, TODO: select base on other info
 	var ausfUri string
-	for _, nfProfile := range resp.NfInstances {
-		ue.AusfId = nfProfile.NfInstanceId
+	for _, nfProfile := range resp.GetNfInstances() {
+		ue.AusfId = nfProfile.GetNfInstanceId()
 		ausfUri = util.SearchNFServiceUri(nfProfile, models.SERVICENAME_NAUSF_AUTH, models.NFSERVICESTATUS_REGISTERED)
 		if ausfUri != "" {
 			break
@@ -2020,10 +2010,10 @@ func AuthenticationProcedure(ctx ctxt.Context, ue *context.AmfUe, accessType mod
 	ue.ABBA = []uint8{0x00, 0x00} // set ABBA value as described at TS 33.501 Annex A.7.1
 
 	// As per the Specification 33.501 - 6.2.3.2 Key identification
-	if ue.NgKsi.Tsc == models.SCTYPE_NATIVE {
-		ue.NgKsi.Ksi = (ue.NgKsi.Ksi + 1) % 7
+	if ue.NgKsi.GetTsc() == models.SCTYPE_NATIVE {
+		ue.NgKsi.SetKsi((ue.NgKsi.GetKsi() + 1) % 7)
 	}
-	ue.GmmLog.Infoln("ngKSI after 5G-AKA:", ue.NgKsi.Ksi)
+	ue.GmmLog.Infoln("ngKSI after 5G-AKA:", ue.NgKsi.GetKsi())
 
 	gmm_message.SendAuthenticationRequest(ue.GetRanUe(accessType))
 	return false, nil
@@ -2224,8 +2214,8 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 	}
 	n1n2Message := ue.N1N2Message
 	if n1n2Message != nil {
-		requestData := n1n2Message.Request.JsonData
-		if n1n2Message.Request.BinaryDataN2Information != nil {
+		requestData, _ := n1n2Message.Request.GetJsonDataOk()
+		if n1n2Message.Request.HasBinaryDataN2Information() {
 			if requestData.N2InfoContainer.N2InformationClass == models.N2INFORMATIONCLASS_SM {
 				targetPduSessionId = requestData.N2InfoContainer.SmInfo.PduSessionId
 			} else {
@@ -2253,8 +2243,10 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 						reactivationResult[pduSessionID] = true
 						errPduSessionId = append(errPduSessionId, uint8(pduSessionID))
 						cause := nasMessage.Cause5GMMProtocolErrorUnspecified
-						if errRes != nil && errRes.JsonData != nil {
-							switch errRes.JsonData.Error.GetCause() {
+						if errRes != nil && errRes.HasJsonData() {
+							errJSON, _ := errRes.GetJsonDataOk()
+							errDetail := errJSON.GetError()
+							switch errDetail.GetCause() {
 							case OUT_OF_LADN_SERVICE_AREA:
 								cause = nasMessage.Cause5GMMLADNNotAvailable
 							case PRIORITIZED_SERVICES_ONLY:
@@ -2312,7 +2304,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 	switch serviceType {
 	case nasMessage.ServiceTypeMobileTerminatedServices: // Trigger by Network
 		if n1n2Message != nil {
-			requestData := n1n2Message.Request.JsonData
+			requestData, _ := n1n2Message.Request.GetJsonDataOk()
 
 			// Take the payloads captured when the message was stored. Re-reading the
 			// request's binary fields returns nothing and no error, so an empty
@@ -2368,8 +2360,10 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 							reactivationResult[requestData.GetPduSessionId()] = true
 							errPduSessionId = append(errPduSessionId, uint8(requestData.GetPduSessionId()))
 							cause := nasMessage.Cause5GMMProtocolErrorUnspecified
-							if errRes != nil && errRes.JsonData != nil {
-								switch errRes.JsonData.Error.GetCause() {
+							if errRes != nil && errRes.HasJsonData() {
+								errJSON, _ := errRes.GetJsonDataOk()
+								errDetail := errJSON.GetError()
+								switch errDetail.GetCause() {
 								case OUT_OF_LADN_SERVICE_AREA:
 									cause = nasMessage.Cause5GMMLADNNotAvailable
 								case PRIORITIZED_SERVICES_ONLY:
@@ -2382,8 +2376,9 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 						} else {
 							smContext.SetUserLocation(ue.GetLocation())
 							smContext.SetAccessType(models.ACCESSTYPE__3_GPP_ACCESS)
+							responseJSON, _ := response.GetJsonDataOk()
 							if response.GetBinaryDataN2SmInformation() != nil &&
-								response.JsonData.GetN2SmInfoType() == models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
+								responseJSON.GetN2SmInfoType() == models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
 								if ranUe.UeContextRequest {
 									binaryDataN2SmInformation, err1 := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
 									if err1 != nil {
@@ -2410,7 +2405,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 			} else if smInfo.N2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_SETUP_REQ {
 				var nasPdu []byte
 				if n1Msg != nil {
-					pduSessionId := uint8(smInfo.PduSessionId)
+					pduSessionId := uint8(smInfo.GetPduSessionId())
 					nasPdu, err = gmm_message.BuildDLNASTransport(ue, anType, nasMessage.PayloadContainerTypeN1SMInfo,
 						n1Msg, pduSessionId, nil, nil, 0)
 					if err != nil {
@@ -2418,9 +2413,9 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 					}
 				}
 				if ranUe.UeContextRequest {
-					ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList, smInfo.PduSessionId, *smInfo.SNssai, nasPdu, n2Info)
+					ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList, smInfo.GetPduSessionId(), *smInfo.SNssai, nasPdu, n2Info)
 				} else {
-					ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.PduSessionId, *smInfo.SNssai,
+					ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(), *smInfo.SNssai,
 						nasPdu, n2Info)
 				}
 			}
@@ -2456,13 +2451,14 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 			return nil
 		}
 		if anType == models.ACCESSTYPE__3_GPP_ACCESS {
-			if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.ServAreaRes != nil {
+			if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.HasServAreaRes() {
+				servAreaRes, _ := ue.AmPolicyAssociation.GetServAreaResOk()
 				var accept bool
-				switch ue.AmPolicyAssociation.ServAreaRes.GetRestrictionType() {
+				switch servAreaRes.GetRestrictionType() {
 				case models.RESTRICTIONTYPE_ALLOWED_AREAS:
-					accept = context.TacInAreas(ue.Tai.Tac, ue.AmPolicyAssociation.ServAreaRes.Areas)
+					accept = context.TacInAreas(ue.Tai.GetTac(), servAreaRes.GetAreas())
 				case models.RESTRICTIONTYPE_NOT_ALLOWED_AREAS:
-					accept = !context.TacInAreas(ue.Tai.Tac, ue.AmPolicyAssociation.ServAreaRes.Areas)
+					accept = !context.TacInAreas(ue.Tai.GetTac(), servAreaRes.GetAreas())
 				}
 
 				if !accept {
@@ -2550,7 +2546,7 @@ func HandleAuthenticationResponse(ctx ctxt.Context, ue *context.AmfUe, accessTyp
 		return fmt.Errorf("ue authentication context is nil")
 	}
 
-	switch ue.AuthenticationCtx.AuthType {
+	switch ue.AuthenticationCtx.GetAuthType() {
 	case models.AUTHTYPE__5_G_AKA:
 		av5gAka, err := gmm_message.ExtractAv5gAka(ue.AuthenticationCtx)
 		if err != nil {
@@ -2567,7 +2563,7 @@ func HandleAuthenticationResponse(ctx ctxt.Context, ue *context.AmfUe, accessTyp
 		resStar := authenticationResponse.GetRES()
 
 		// Calculate HRES* (TS 33.501 Annex A.5)
-		p0, err := hex.DecodeString(av5gAka.Rand)
+		p0, err := hex.DecodeString(av5gAka.GetRand())
 		if err != nil {
 			return err
 		}
@@ -2576,8 +2572,8 @@ func HandleAuthenticationResponse(ctx ctxt.Context, ue *context.AmfUe, accessTyp
 		hResStarBytes := sha256.Sum256(concat)
 		hResStar := hex.EncodeToString(hResStarBytes[16:])
 
-		if hResStar != av5gAka.HxresStar {
-			ue.GmmLog.Errorf("HRES* Validation Failure (received: %s, expected: %s)", hResStar, av5gAka.HxresStar)
+		if hResStar != av5gAka.GetHxresStar() {
+			ue.GmmLog.Errorf("HRES* Validation Failure (received: %s, expected: %s)", hResStar, av5gAka.GetHxresStar())
 
 			if ue.IdentityTypeUsedForRegistration == nasMessage.MobileIdentity5GSType5gGuti {
 				gmm_message.SendIdentityRequest(ranUe, nasMessage.MobileIdentity5GSTypeSuci)
@@ -2607,7 +2603,7 @@ func HandleAuthenticationResponse(ctx ctxt.Context, ue *context.AmfUe, accessTyp
 			ue.GmmLog.Debugf("Auth5gAkaConfirm Error[Problem Detail: %+v]", problemDetails)
 			return nil
 		}
-		switch response.AuthResult {
+		switch response.GetAuthResult() {
 		case models.AUTHRESULT_AUTHENTICATION_SUCCESS:
 			supiWasEmpty := ue.GetSupi() == ""
 			ue.UnauthenticatedSupi = false
@@ -2706,8 +2702,8 @@ func HandleAuthenticationResponse(ctx ctxt.Context, ue *context.AmfUe, accessTyp
 			eapPayload := response.GetEapPayload()
 			ue.AuthenticationCtx.SetVar5gAuthData(models.StringAsUEAuthenticationCtx5gAuthData(&eapPayload))
 			// the AUSF names the member "eap-session" (TS 29.509)
-			if consumer.HasConfirmationHref(response.Links, consumer.LinkKeyEapSession) {
-				ue.AuthenticationCtx.Links = response.Links
+			if consumer.HasConfirmationHref(response.GetLinks(), consumer.LinkKeyEapSession) {
+				ue.AuthenticationCtx.SetLinks(response.GetLinks())
 			}
 			gmm_message.SendAuthenticationRequest(ranUe)
 		}
@@ -2734,7 +2730,7 @@ func HandleAuthenticationFailure(ctx ctxt.Context, ue *context.AmfUe, anType mod
 		return fmt.Errorf("ue authentication context is nil")
 	}
 
-	switch ue.AuthenticationCtx.AuthType {
+	switch ue.AuthenticationCtx.GetAuthType() {
 	case models.AUTHTYPE__5_G_AKA:
 		switch cause5GMM {
 		case nasMessage.Cause5GMMMACFailure:
@@ -2750,10 +2746,10 @@ func HandleAuthenticationFailure(ctx ctxt.Context, ue *context.AmfUe, anType mod
 			ue.AuthFailureCauseSynchFailureTimes = 0
 			ue.GmmLog.Warnln("Select new NgKsi")
 			// select new ngksi
-			if ue.NgKsi.Ksi < 6 { // ksi is range from 0 to 6
-				ue.NgKsi.Ksi += 1
+			if ue.NgKsi.GetKsi() < 6 { // ksi is range from 0 to 6
+				ue.NgKsi.SetKsi(ue.NgKsi.GetKsi() + 1)
 			} else {
-				ue.NgKsi.Ksi = 0
+				ue.NgKsi.SetKsi(0)
 			}
 			gmm_message.SendAuthenticationRequest(ranUe)
 		case nasMessage.Cause5GMMSynchFailure: // TS 24.501 5.4.1.3.7 case f
@@ -2791,10 +2787,10 @@ func HandleAuthenticationFailure(ctx ctxt.Context, ue *context.AmfUe, anType mod
 		switch cause5GMM {
 		case nasMessage.Cause5GMMngKSIAlreadyInUse:
 			ue.GmmLog.Warn("Authentication Failure 5GMM Cause: NgKSI Already In Use")
-			if ue.NgKsi.Ksi < 6 { // ksi is range from 0 to 6
-				ue.NgKsi.Ksi += 1
+			if ue.NgKsi.GetKsi() < 6 { // ksi is range from 0 to 6
+				ue.NgKsi.SetKsi(ue.NgKsi.GetKsi() + 1)
 			} else {
-				ue.NgKsi.Ksi = 0
+				ue.NgKsi.SetKsi(0)
 			}
 			gmm_message.SendAuthenticationRequest(ranUe)
 		}

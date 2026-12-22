@@ -114,13 +114,14 @@ func HandleOAMActiveUEContextsFromDB(request *httpwrapper.Request) *httpwrapper.
 	ueList := context.DbFetchAllEntries()
 
 	for _, ue := range ueList {
+		plmnId, _ := ue.Tai.GetPlmnIdOk()
 		ueContext := &ActiveUeContext{
 			AccessType: models.ACCESSTYPE__3_GPP_ACCESS,
 			Supi:       ue.GetSupi(),
 			Guti:       ue.GetGuti(),
-			Mcc:        ue.Tai.PlmnId.GetMcc(),
-			Mnc:        ue.Tai.PlmnId.GetMnc(),
-			Tac:        ue.Tai.Tac,
+			Mcc:        plmnId.GetMcc(),
+			Mnc:        plmnId.GetMnc(),
+			Tac:        ue.Tai.GetTac(),
 			Tmsi:       fmt.Sprintf("%08x", uint32(ue.GetTmsi())),
 		}
 		if ranUe := ue.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS); ranUe != nil {
@@ -203,13 +204,14 @@ func buildUEContext(ue *context.AmfUe, accessType models.AccessType) *UEContext 
 		// an HTTP goroutine while the UE's own procedures write Tai, so three reads
 		// could report a PLMN and a TAC from different locations.
 		tai := ue.GetTai()
+		plmnId, _ := tai.GetPlmnIdOk()
 		ueContext := &UEContext{
 			AccessType: accessType,
 			Supi:       ue.GetSupi(),
 			Guti:       ue.GetGuti(),
-			Mcc:        tai.PlmnId.GetMcc(),
-			Mnc:        tai.PlmnId.GetMnc(),
-			Tac:        tai.Tac,
+			Mcc:        plmnId.GetMcc(),
+			Mnc:        plmnId.GetMnc(),
+			Tac:        tai.GetTac(),
 		}
 
 		ue.SmContextList.Range(func(key, value any) bool {

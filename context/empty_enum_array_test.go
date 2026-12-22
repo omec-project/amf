@@ -106,7 +106,7 @@ func TestDbFetchRecoversAnEmptyValueInAStoredEnumArray(t *testing.T) {
 		return
 	}
 	want := []models.RequestTrigger{models.REQUESTTRIGGER_LOC_CH}
-	if got := restored.AmPolicyAssociation.Triggers; !slices.Equal(got, want) {
+	if got := restored.AmPolicyAssociation.GetTriggers(); !slices.Equal(got, want) {
 		t.Fatalf("triggers = %v, want %v: only the empty value may be dropped", got, want)
 	}
 }

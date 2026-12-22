@@ -144,13 +144,13 @@ func TestSendCreateSmContextRequestIncludesRequestTypeAndN1Payload(t *testing.T)
 		t.Fatalf("expected pdu session id 10, got %d", receivedCreateData.GetPduSessionId())
 	}
 	n1SmMsg := receivedCreateData.GetN1SmMsg()
-	if n1SmMsg.ContentId != n1SmMsgContentId {
-		t.Fatalf("expected N1 content id n1SmMsg, got %s", n1SmMsg.ContentId)
+	if n1SmMsg.GetContentId() != n1SmMsgContentId {
+		t.Fatalf("expected N1 content id n1SmMsg, got %s", n1SmMsg.GetContentId())
 	}
 	if !bytes.Equal(receivedNas, expectedNasPdu) {
 		t.Fatalf("expected N1 payload %v, got %v", expectedNasPdu, receivedNas)
 	}
-	if response.JsonData == nil {
+	if !response.HasJsonData() {
 		t.Fatal("expected response JsonData to be set")
 	}
 }
@@ -226,13 +226,13 @@ func TestSendUpdateSmContextRequestSendsN2InfoAsMultipart(t *testing.T) {
 		t.Fatalf("expected N2 SM info type %s, got %s", models.N2SMINFOTYPE_PDU_RES_SETUP_RSP, receivedUpdateData.GetN2SmInfoType())
 	}
 	n2SmInfo := receivedUpdateData.GetN2SmInfo()
-	if n2SmInfo.ContentId != "N2SmInfo" {
-		t.Fatalf("expected N2 content id N2SmInfo, got %s", n2SmInfo.ContentId)
+	if n2SmInfo.GetContentId() != "N2SmInfo" {
+		t.Fatalf("expected N2 content id N2SmInfo, got %s", n2SmInfo.GetContentId())
 	}
 	if !bytes.Equal(receivedN2Info, expectedN2Info) {
 		t.Fatalf("expected N2 payload %v, got %v", expectedN2Info, receivedN2Info)
 	}
-	if response.JsonData == nil {
+	if !response.HasJsonData() {
 		t.Fatal("expected response JsonData to be set")
 		return
 	}
@@ -271,8 +271,8 @@ func TestSendUpdateSmContextRequestHandlesEmptySuccessBody(t *testing.T) {
 		t.Fatal("expected success response")
 		return
 	}
-	if response.JsonData != nil {
-		t.Fatalf("expected empty JsonData for empty success body, got %+v", response.JsonData)
+	if jsonData, ok := response.GetJsonDataOk(); ok {
+		t.Fatalf("expected empty JsonData for empty success body, got %+v", jsonData)
 	}
 	if errorResponse != nil {
 		t.Fatalf("expected no error response, got %+v", errorResponse)
@@ -375,12 +375,13 @@ func TestSendUpdateSmContextRequestParsesMultipartSuccessResponse(t *testing.T) 
 		t.Fatal("expected success response")
 		return
 	}
-	if response.JsonData == nil {
+	jsonData, ok := response.GetJsonDataOk()
+	if !ok {
 		t.Fatal("expected JsonData to be set")
 		return
 	}
-	if response.JsonData.GetN2SmInfoType() != models.N2SMINFOTYPE_PDU_RES_REL_CMD {
-		t.Fatalf("expected N2 SM info type %s, got %s", models.N2SMINFOTYPE_PDU_RES_REL_CMD, response.JsonData.GetN2SmInfoType())
+	if jsonData.GetN2SmInfoType() != models.N2SMINFOTYPE_PDU_RES_REL_CMD {
+		t.Fatalf("expected N2 SM info type %s, got %s", models.N2SMINFOTYPE_PDU_RES_REL_CMD, jsonData.GetN2SmInfoType())
 	}
 
 	gotN1, err := io.ReadAll(response.GetBinaryDataN1SmMessage())
@@ -636,10 +637,12 @@ func TestSendCreateSmContextRequestRelaysSmfRejection(t *testing.T) {
 	if errorResponse == nil {
 		t.Fatal("expected the SMF rejection to be returned as errorResponse")
 	}
-	if errorResponse.JsonData == nil {
+	errorJsonData, hasJsonData := errorResponse.GetJsonDataOk()
+	if !hasJsonData {
 		t.Fatal("expected the rejection jsonData to be decoded")
 	}
-	if title := errorResponse.JsonData.Error.GetTitle(); title != "DNN_DENIED" {
+	errorDetails := errorJsonData.GetError()
+	if title := errorDetails.GetTitle(); title != "DNN_DENIED" {
 		t.Errorf("expected rejection title %q, got %q", "DNN_DENIED", title)
 	}
 
@@ -803,10 +806,12 @@ func TestSendUpdateSmContextRequestDecodesJsonRejection(t *testing.T) {
 	if errorResponse == nil {
 		t.Fatal("expected the SMF rejection to be returned as errorResponse")
 	}
-	if errorResponse.JsonData == nil {
+	errorJsonData, hasJsonData := errorResponse.GetJsonDataOk()
+	if !hasJsonData {
 		t.Fatal("expected the rejection jsonData to be decoded")
 	}
-	if cause := errorResponse.JsonData.Error.GetCause(); cause != "N1_SM_ERROR" {
+	errorDetails := errorJsonData.GetError()
+	if cause := errorDetails.GetCause(); cause != "N1_SM_ERROR" {
 		t.Errorf("expected rejection cause %q, got %q", "N1_SM_ERROR", cause)
 	}
 }

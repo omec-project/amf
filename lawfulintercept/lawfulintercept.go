@@ -1802,12 +1802,12 @@ func taiListOf(id amfctx.UeIdentity) iri.TAIList {
 // taiOf maps a TAI to its TS 33.128 form. A TAI that cannot be rendered is reported as not
 // there rather than approximated: a wrong tracking area is a wrong location.
 func taiOf(tai models.Tai) (iri.TAI, bool) {
-	tac, err := hex.DecodeString(tai.Tac)
+	tac, err := hex.DecodeString(tai.GetTac())
 	if err != nil || len(tac) < 2 || len(tac) > 3 {
 		// TAC ::= OCTET STRING (SIZE(2..3)).
 		return iri.TAI{}, false
 	}
-	plmn, ok := plmnIDOf(tai.PlmnId)
+	plmn, ok := plmnIDOf(tai.GetPlmnId())
 	if !ok {
 		return iri.TAI{}, false
 	}
@@ -1840,14 +1840,15 @@ func userLocationOf(nr *amfctx.NrCellLocation) (iri.UserLocation, bool) {
 	if !ok {
 		return iri.UserLocation{}, false
 	}
-	plmn, ok := plmnIDOf(nr.Ncgi.PlmnId)
+	plmn, ok := plmnIDOf(nr.Ncgi.GetPlmnId())
 	if !ok {
 		return iri.UserLocation{}, false
 	}
-	if len(nr.Ncgi.NrCellId) != nrCellIDBits/4 {
+	nrCellID := nr.Ncgi.GetNrCellId()
+	if len(nrCellID) != nrCellIDBits/4 {
 		return iri.UserLocation{}, false
 	}
-	cell, err := strconv.ParseUint(nr.Ncgi.NrCellId, 16, nrCellIDBits)
+	cell, err := strconv.ParseUint(nrCellID, 16, nrCellIDBits)
 	if err != nil {
 		return iri.UserLocation{}, false
 	}
@@ -2194,9 +2195,10 @@ func fiveGGUTI(id amfctx.UeIdentity) iri.FiveGGUTI {
 		return iri.FiveGGUTI{}
 	}
 	sg := guamis[0]
-	g.MCC = iri.MCC(sg.PlmnId.Mcc)
-	g.MNC = iri.MNC(sg.PlmnId.Mnc)
-	setAMFIdentifier(&g, sg.AmfId)
+	sgPlmn := sg.GetPlmnId()
+	g.MCC = iri.MCC(sgPlmn.GetMcc())
+	g.MNC = iri.MNC(sgPlmn.GetMnc())
+	setAMFIdentifier(&g, sg.GetAmfId())
 	return g
 }
 

@@ -30,12 +30,12 @@ func TestProvideLocationInfoProcedureOmitsSupportedFeaturesWithoutRanUe(t *testi
 		t.Fatal("expected non-nil location info")
 		return
 	}
-	if provideLocInfo.SupportedFeatures != nil {
-		t.Fatalf("expected supportedFeatures to be omitted, got %q", *provideLocInfo.SupportedFeatures)
+	if provideLocInfo.HasSupportedFeatures() {
+		t.Fatalf("expected supportedFeatures to be omitted, got %q", provideLocInfo.GetSupportedFeatures())
 		return
 	}
-	if provideLocInfo.CurrentLoc != nil {
-		t.Fatalf("expected currentLoc to be omitted, got %v", *provideLocInfo.CurrentLoc)
+	if provideLocInfo.HasCurrentLoc() {
+		t.Fatalf("expected currentLoc to be omitted, got %v", provideLocInfo.GetCurrentLoc())
 		return
 	}
 }
@@ -68,15 +68,20 @@ func TestProvideLocationInfoDoesNotAliasLiveUeLocation(t *testing.T) {
 	if problemDetails != nil {
 		t.Fatalf("expected nil problem details, got %+v", problemDetails)
 	}
-	if provideLocInfo == nil || provideLocInfo.Location == nil || provideLocInfo.Location.NrLocation == nil {
+	rspLocation, _ := provideLocInfo.GetLocationOk()
+	rspNrLocation, ok := rspLocation.GetNrLocationOk()
+	if provideLocInfo == nil || rspLocation == nil || !ok {
 		t.Fatal("expected a location in the response")
 		return
 	}
 
 	// What the UE's own NAS or NGAP procedure does while the response is in flight.
-	ue.Location.NrLocation.Tai.Tac = "ffffff"
+	liveNrLocation, _ := ue.Location.GetNrLocationOk()
+	liveTai, _ := liveNrLocation.GetTaiOk()
+	liveTai.SetTac("ffffff")
 
-	if got := provideLocInfo.Location.NrLocation.Tai.Tac; got != "000001" {
+	rspTai, _ := rspNrLocation.GetTaiOk()
+	if got := rspTai.GetTac(); got != "000001" {
 		t.Fatalf("response aliases the live UE location: Tac = %q, want %q", got, "000001")
 	}
 }

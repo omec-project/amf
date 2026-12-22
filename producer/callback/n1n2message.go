@@ -54,17 +54,15 @@ func SendN1N2TransferFailureNotification(ue *amf_context.AmfUe, cause models.N1N
 		return
 	}
 	n1n2Message := ue.N1N2Message
-	uri := n1n2Message.Request.JsonData.GetN1n2FailureTxfNotifURI()
+	requestData, _ := n1n2Message.Request.GetJsonDataOk()
+	uri := requestData.GetN1n2FailureTxfNotifURI()
 	if n1n2Message.Status != models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE || uri == "" {
 		logger.CallbackLog.Warnln("N1N2 Message Transfer Failure Notification not sent")
 		return
 	}
 
-	n1N2MsgTxfrFailureNotification := models.N1N2MsgTxfrFailureNotification{
-		Cause:          cause,
-		N1n2MsgDataUri: n1n2Message.ResourceUri,
-	}
-	httpResponse, err := postCallbackJSON(context.Background(), uri, n1N2MsgTxfrFailureNotification)
+	n1N2MsgTxfrFailureNotification := models.NewN1N2MsgTxfrFailureNotification(cause, n1n2Message.ResourceUri)
+	httpResponse, err := postCallbackJSON(context.Background(), uri, *n1N2MsgTxfrFailureNotification)
 	defer closeCallbackResponseBody(httpResponse)
 	if err == nil && httpResponse != nil && httpResponse.StatusCode < 300 {
 		ue.N1N2Message = nil
@@ -89,12 +87,8 @@ func SendN1MessageNotify(ue *amf_context.AmfUe, n1class models.N1MessageClass, n
 			defer cleanupTempBinaryFile(tmpFile)
 
 			jsonData := models.N1MessageNotification{
-				N1MessageContainer: models.N1MessageContainer{
-					N1MessageClass: subscription.GetN1MessageClass(),
-					N1MessageContent: models.RefToBinaryData{
-						ContentId: "n1Msg",
-					},
-				},
+				N1MessageContainer: *models.NewN1MessageContainer(
+					subscription.GetN1MessageClass(), *models.NewRefToBinaryData("n1Msg")),
 				RegistrationCtxtContainer: registerContext,
 			}
 			jsonData.SetN1NotifySubscriptionId(strconv.Itoa(int(subscriptionID)))
@@ -115,7 +109,7 @@ func SendN1MessageNotifyAtAMFReAllocation(
 	ue *amf_context.AmfUe, n1Msg []byte, registerContext *models.RegistrationContextContainer,
 ) {
 	var callbackUri string
-	for _, subscription := range ue.TargetAmfProfile.DefaultNotificationSubscriptions {
+	for _, subscription := range ue.TargetAmfProfile.GetDefaultNotificationSubscriptions() {
 		if subscription.GetNotificationType() == models.NOTIFICATIONTYPE_N1_MESSAGES &&
 			subscription.GetN1MessageClass() == models.N1MESSAGECLASS__5_GMM {
 			callbackUri = subscription.GetCallbackUri()
@@ -131,12 +125,8 @@ func SendN1MessageNotifyAtAMFReAllocation(
 	defer cleanupTempBinaryFile(tmpFile)
 
 	jsonData := models.N1MessageNotification{
-		N1MessageContainer: models.N1MessageContainer{
-			N1MessageClass: models.N1MESSAGECLASS__5_GMM,
-			N1MessageContent: models.RefToBinaryData{
-				ContentId: "n1Msg",
-			},
-		},
+		N1MessageContainer: *models.NewN1MessageContainer(
+			models.N1MESSAGECLASS__5_GMM, *models.NewRefToBinaryData("n1Msg")),
 		RegistrationCtxtContainer: registerContext,
 	}
 

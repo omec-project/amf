@@ -45,9 +45,9 @@ func NSSelectionGetForRegistration(ctx context.Context, ue *amf_context.AmfUe, r
 	}
 
 	for _, snssai := range requestedNssai {
-		sliceInfo.RequestedNssai = append(sliceInfo.RequestedNssai, snssai.ServingSnssai)
-		if snssai.HomeSnssai.GetSst() != 0 {
-			sliceInfo.MappingOfNssai = append(sliceInfo.MappingOfNssai, snssai)
+		sliceInfo.SetRequestedNssai(append(sliceInfo.GetRequestedNssai(), snssai.GetServingSnssai()))
+		if homeSnssai := snssai.GetHomeSnssai(); homeSnssai.GetSst() != 0 {
+			sliceInfo.SetMappingOfNssai(append(sliceInfo.GetMappingOfNssai(), snssai))
 		}
 	}
 
@@ -67,10 +67,10 @@ func NSSelectionGetForRegistration(ctx context.Context, ue *amf_context.AmfUe, r
 	}
 	if localErr == nil {
 		ue.NetworkSliceInfo = res
-		for _, allowedNssai := range res.AllowedNssaiList {
-			ue.SetAllowedNssai(allowedNssai.AccessType, allowedNssai.AllowedSnssaiList)
+		for _, allowedNssai := range res.GetAllowedNssaiList() {
+			ue.SetAllowedNssai(allowedNssai.GetAccessType(), allowedNssai.GetAllowedSnssaiList())
 		}
-		ue.ConfiguredNssai = res.ConfiguredNssai
+		ue.ConfiguredNssai = res.GetConfiguredNssai()
 	} else if httpResp != nil {
 		if httpResp.Status != localErr.Error() {
 			err := localErr
@@ -99,7 +99,7 @@ func NSSelectionGetForPduSession(ctx context.Context, ue *amf_context.AmfUe, sns
 		attribute.String("nf.target", "nssf"),
 		attribute.String("net.peer.name", ue.NssfUri),
 		attribute.String("amf.nf.id", amf_context.AMF_Self().NfId),
-		attribute.Int("snssai.sst", int(snssai.Sst)),
+		attribute.Int("snssai.sst", int(snssai.GetSst())),
 		attribute.String("snssai.sd", snssai.GetSd()),
 	)
 
@@ -112,17 +112,15 @@ func NSSelectionGetForPduSession(ctx context.Context, ue *amf_context.AmfUe, sns
 	client := Nnssf_NSSelection.NewAPIClient(configuration)
 
 	amfSelf := amf_context.AMF_Self()
-	sliceInfoForPduSession := models.SliceInfoForPDUSession{
-		SNssai:            snssai,
-		RoamingIndication: models.ROAMINGINDICATION_NON_ROAMING, // not support roaming
-	}
+	// not support roaming
+	sliceInfoForPduSession := models.NewSliceInfoForPDUSession(snssai, models.ROAMINGINDICATION_NON_ROAMING)
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	apiNSSelectionGetRequest := client.NetworkSliceInformationDocumentAPI.NSSelectionGet(ctx)
 	apiNSSelectionGetRequest = apiNSSelectionGetRequest.NfType(models.NFTYPE_AMF)
 	apiNSSelectionGetRequest = apiNSSelectionGetRequest.NfId(amfSelf.NfId)
-	apiNSSelectionGetRequest = apiNSSelectionGetRequest.SliceInfoRequestForPduSession(sliceInfoForPduSession)
+	apiNSSelectionGetRequest = apiNSSelectionGetRequest.SliceInfoRequestForPduSession(*sliceInfoForPduSession)
 	res, httpResp, localErr := client.NetworkSliceInformationDocumentAPI.NSSelectionGetExecute(apiNSSelectionGetRequest)
 	if httpResp != nil {
 		defer func() {

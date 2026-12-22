@@ -106,7 +106,7 @@ func (ran *AmfRan) RatInformationForTAC(tac string) *ngapType.RATInformation {
 	ran.RLockRanState()
 	defer ran.RUnlockRanState()
 	for i := range ran.SupportedTAList {
-		if ran.SupportedTAList[i].Tai.Tac == tac {
+		if ran.SupportedTAList[i].Tai.GetTac() == tac {
 			return ran.SupportedTAList[i].RatInformation
 		}
 	}
@@ -341,15 +341,15 @@ func (ran *AmfRan) SetRanId(ranNodeId *ngapType.GlobalRANNodeID) error {
 
 	// Setting RanId in String format with ":" separation of each field
 	gnbID := ran.GnbId
-	if ranId.PlmnId.GetMcc() != "" && ranId.PlmnId.GetMnc() != "" {
-		gnbID = ranId.PlmnId.GetMcc() + ":" + ranId.PlmnId.GetMnc() + ":"
+	if ranPlmnID := ranId.GetPlmnId(); ranPlmnID.GetMcc() != "" && ranPlmnID.GetMnc() != "" {
+		gnbID = ranPlmnID.GetMcc() + ":" + ranPlmnID.GetMnc() + ":"
 	}
 	anType := models.ACCESSTYPE__3_GPP_ACCESS
 	if ranNodeId.Present == ngapType.GlobalRANNodeIDPresentGlobalN3IWFID {
 		anType = models.ACCESSTYPE_NON_3_GPP_ACCESS
 		gnbID += ranId.GetN3IwfId()
-	} else if ranId.GNbId != nil {
-		gnbID += ranId.GNbId.GNBValue
+	} else if gNbID, ok := ranId.GetGNbIdOk(); ok {
+		gnbID += gNbID.GetGNBValue()
 	}
 	ran.RanPresent = ranNodeId.Present
 	ran.RanId = &ranId
@@ -409,9 +409,10 @@ func (ran *AmfRan) ConvertGnbIdToRanId(gnbId string) (ranNodeId *models.GlobalRa
 	if len(val) != 3 {
 		return nil
 	}
-	ranId.PlmnId = models.PlmnId{Mcc: val[0], Mnc: val[1]}
-	ranId.GNbId = models.NewGNbIdWithDefaults()
-	ranId.GNbId.SetGNBValue(val[2])
+	ranId.SetPlmnId(*models.NewPlmnId(val[0], val[1]))
+	gNbID := models.NewGNbIdWithDefaults()
+	gNbID.SetGNBValue(val[2])
+	ranId.SetGNbId(*gNbID)
 	ran.RanPresent = RanPresentGNbId
 	return ranId
 }
@@ -461,17 +462,17 @@ func (ran *AmfRan) RetireDepartedTacs(previousName, previousGnbIP string, previo
 	kept := make(map[string]struct{}, len(snapshot.supportedTAList))
 	if !renamed {
 		for _, tai := range snapshot.supportedTAList {
-			kept[tai.Tai.Tac] = struct{}{}
+			kept[tai.Tai.GetTac()] = struct{}{}
 		}
 	}
 
 	for _, tai := range previous {
-		if _, stillServed := kept[tai.Tai.Tac]; stillServed {
+		if _, stillServed := kept[tai.Tai.GetTac()]; stillServed {
 			continue
 		}
 
-		metrics.DeleteGnbSessProfileStats(previousName, previousGnbIP, RanConnected, tai.Tai.Tac)
-		metrics.DeleteGnbSessProfileStats(previousName, previousGnbIP, RanDisconnected, tai.Tai.Tac)
+		metrics.DeleteGnbSessProfileStats(previousName, previousGnbIP, RanConnected, tai.Tai.GetTac())
+		metrics.DeleteGnbSessProfileStats(previousName, previousGnbIP, RanDisconnected, tai.Tai.GetTac())
 	}
 }
 
@@ -514,8 +515,8 @@ func (ran *AmfRan) SetRanStats(state string) {
 
 	snapshot := ran.statsSnapshot()
 	for _, tai := range snapshot.supportedTAList {
-		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanConnected, tai.Tai.Tac, connected)
-		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanDisconnected, tai.Tai.Tac, disconnected)
+		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanConnected, tai.Tai.GetTac(), connected)
+		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanDisconnected, tai.Tai.GetTac(), disconnected)
 	}
 }
 
@@ -535,7 +536,7 @@ func (ran *AmfRan) markRemoved() {
 
 	snapshot := ran.statsSnapshot()
 	for _, tai := range snapshot.supportedTAList {
-		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanConnected, tai.Tai.Tac, 0)
-		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanDisconnected, tai.Tai.Tac, 1)
+		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanConnected, tai.Tai.GetTac(), 0)
+		metrics.SetGnbSessProfileStats(snapshot.name, snapshot.gnbIP, RanDisconnected, tai.Tai.GetTac(), 1)
 	}
 }

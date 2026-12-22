@@ -280,7 +280,7 @@ func TestConvertAccessAndMobilityListDeduplicatesSnssaiByValue(t *testing.T) {
 	if len(plmnSnssaiList) != 1 {
 		t.Fatalf("unexpected PLMN-SNSSAI list: %+v", plmnSnssaiList)
 	}
-	if len(plmnSnssaiList[0].SNssaiList) != 1 {
-		t.Fatalf("expected one deduplicated SNSSAI, got %+v", plmnSnssaiList[0].SNssaiList)
+	if len(plmnSnssaiList[0].GetSNssaiList()) != 1 {
+		t.Fatalf("expected one deduplicated SNSSAI, got %+v", plmnSnssaiList[0].GetSNssaiList())
 	}
 }
