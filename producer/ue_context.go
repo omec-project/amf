@@ -21,6 +21,11 @@ import (
 	"github.com/omec-project/util/httpwrapper"
 )
 
+// n2InformationContentID is the Content-ID that openapi.MultipartEncode gives the N2 part of a
+// UE context transfer response: the model fixes it to the field name. The JSON's contentId must
+// carry that value (TS 29.571 clause 5.4.4.14).
+const n2InformationContentID = "binaryDataN2Information"
+
 func createTempBinaryFile(data []byte) (*os.File, error) {
 	tmpFile, err := os.CreateTemp("", "prefix")
 	if err != nil {
@@ -116,15 +121,22 @@ func createUEContextProcedure(ueContextID string, createUeContextRequest models.
 		ueContextCreateError := models.NewUeContextCreateError(*problemDetails)
 		return nil, ueContextCreateError
 	}
+	// The target RAN is mandatory (TS 29.518 clause 6.1.6.2.44) but nullable in the model. It is
+	// checked before NewAmfUe publishes the context, so a handover with no target fails instead
+	// of answering 201. The RAN itself is not looked up until the forwarding below is implemented.
+	targetId, _ := ueContextCreateData.GetTargetIdOk()
+	if targetRanNodeId, _ := targetId.GetRanNodeIdOk(); targetRanNodeId == nil {
+		problemDetails := utils.ProblemDetailsWithCause("Handover failure", http.StatusForbidden,
+			"Missing IE [RanNodeId] in TargetId", utils.CauseHandoverFailure)
+		return nil, models.NewUeContextCreateError(*problemDetails)
+	}
+
 	// create the UE context in target amf
 	ue := amfSelf.NewAmfUe(ueContextID)
 	// TODO: forward ueContextCreateData.SourceToTargetData to the target RAN named by
 	// TargetId (inter-AMF N2 handover completion, TS 23.502 4.9.1.2.2); not implemented.
 	ue.HandoverNotifyUri = ueContextCreateData.GetN2NotifyUri()
 
-	targetId, _ := ueContextCreateData.GetTargetIdOk()
-	targetRanNodeId, _ := targetId.GetRanNodeIdOk()
-	amfSelf.AmfRanFindByRanID(*targetRanNodeId)
 	targetTai, _ := targetId.GetTaiOk()
 	supportedTAI := context.NewSupportedTAI()
 	supportedTAI.Tai.SetTac(targetTai.GetTac())
@@ -352,7 +364,7 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 			return true
 		})
 
-		n2InfoContent := models.NewN2InfoContent(*models.NewRefToBinaryData("n2Info"))
+		n2InfoContent := models.NewN2InfoContent(*models.NewRefToBinaryData(n2InformationContentID))
 		n2InfoContent.SetNgapMessageType(0)
 		n2InfoContent.SetNgapIeType(models.NGAPIETYPE_UE_RADIO_CAPABILITY)
 		ueContextTransferRspData.SetUeRadioCapability(*n2InfoContent)
@@ -384,7 +396,7 @@ func ueContextTransferProcedure(ueContextID string, ueContextTransferRequest mod
 			return true
 		})
 
-		ueRadioCapability := models.NewN2InfoContent(*models.NewRefToBinaryData("n2Info"))
+		ueRadioCapability := models.NewN2InfoContent(*models.NewRefToBinaryData(n2InformationContentID))
 		ueRadioCapability.SetNgapMessageType(0)
 		ueRadioCapability.SetNgapIeType(models.NGAPIETYPE_UE_RADIO_CAPABILITY)
 		ueContextTransferRspData.SetUeRadioCapability(*ueRadioCapability)

@@ -11,7 +11,7 @@ require (
 	github.com/ishidawataru/sctp v0.0.0-20251114114122-19ddcbc6aae2
 	github.com/omec-project/nas/v2 v2.2.8
 	github.com/omec-project/ngap/v2 v2.1.11
-	github.com/omec-project/openapi/v2 v2.8.0
+	github.com/omec-project/openapi/v2 v2.8.1
 	github.com/omec-project/util v1.10.6
 	github.com/prometheus/client_golang v1.25.0
 	github.com/segmentio/kafka-go v0.4.51

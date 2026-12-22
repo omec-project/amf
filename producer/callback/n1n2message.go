@@ -88,7 +88,7 @@ func SendN1MessageNotify(ue *amf_context.AmfUe, n1class models.N1MessageClass, n
 
 			jsonData := models.N1MessageNotification{
 				N1MessageContainer: *models.NewN1MessageContainer(
-					subscription.GetN1MessageClass(), *models.NewRefToBinaryData("n1Msg")),
+					subscription.GetN1MessageClass(), *models.NewRefToBinaryData(n1MessageContentID)),
 				RegistrationCtxtContainer: registerContext,
 			}
 			jsonData.SetN1NotifySubscriptionId(strconv.Itoa(int(subscriptionID)))
@@ -103,6 +103,12 @@ func SendN1MessageNotify(ue *amf_context.AmfUe, n1class models.N1MessageClass, n
 		return true
 	})
 }
+
+// n1MessageContentID is the Content-ID that openapi.MultipartEncode gives the N1 message part of
+// an N1MessageNotifyRequest: the model fixes it to the field name. The JSON's contentId must
+// carry that value (TS 29.571 clause 5.4.4.14), so a receiver that resolves the part through
+// the JSON reference finds it.
+const n1MessageContentID = "binaryDataN1Message"
 
 // TS 29.518 5.2.2.3.5.2
 func SendN1MessageNotifyAtAMFReAllocation(
@@ -126,7 +132,7 @@ func SendN1MessageNotifyAtAMFReAllocation(
 
 	jsonData := models.N1MessageNotification{
 		N1MessageContainer: *models.NewN1MessageContainer(
-			models.N1MESSAGECLASS__5_GMM, *models.NewRefToBinaryData("n1Msg")),
+			models.N1MESSAGECLASS__5_GMM, *models.NewRefToBinaryData(n1MessageContentID)),
 		RegistrationCtxtContainer: registerContext,
 	}
 

@@ -550,8 +550,9 @@ type N1N2Message struct {
 	Status      models.N1N2MessageTransferCause
 	ResourceUri string
 	// N1Msg and N2Info hold the payloads as they were when the message was stored.
-	// Request's binary fields are readers that the transfer procedure has already
-	// drained, so reading them again yields nothing at all -- and no error.
+	// Request carries the JSON data only: its multipart files are removed once the
+	// transfer is answered. A message stored before that may still hold binary
+	// fields, readers the transfer procedure has already drained.
 	N1Msg  []byte
 	N2Info []byte
 }
