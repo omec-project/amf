@@ -1284,17 +1284,31 @@ func (ue *AmfUe) InAllowedNssai(targetSNssai models.Snssai, anType models.Access
 	return false
 }
 
+// InSubscribedNssai reports whether targetSNssai is one of the UE's subscribed S-NSSAIs.
+// An exact match (SST and SD) anywhere in the list wins. Only when there is none does it
+// fall back to the first subscribed S-NSSAI with the same SST, and then it rewrites the
+// target's SD to that subscribed S-NSSAI's SD (absent if the subscription has none).
 func (ue *AmfUe) InSubscribedNssai(targetSNssai *models.Snssai) bool {
+	if targetSNssai == nil {
+		return false
+	}
 	for _, sNssai := range ue.SubscribedNssai {
-		subscribed, _ := sNssai.GetSubscribedSnssaiOk()
-		if reflect.DeepEqual(sNssai.GetSubscribedSnssai(), targetSNssai) {
-			return true
-		} else if subscribed.GetSst() == targetSNssai.GetSst() {
-			logger.ContextLog.Info("SST values match, SD values differ")
-			sd, _ := subscribed.GetSdOk()
-			targetSNssai.Sd = sd
+		if subscribed, ok := sNssai.GetSubscribedSnssaiOk(); ok && reflect.DeepEqual(*subscribed, *targetSNssai) {
 			return true
 		}
+	}
+	for _, sNssai := range ue.SubscribedNssai {
+		subscribed, ok := sNssai.GetSubscribedSnssaiOk()
+		if !ok || subscribed.GetSst() != targetSNssai.GetSst() {
+			continue
+		}
+		logger.ContextLog.Info("SST values match, SD values differ")
+		if sd, hasSd := subscribed.GetSdOk(); hasSd {
+			targetSNssai.SetSd(*sd)
+		} else {
+			targetSNssai.Sd = nil
+		}
+		return true
 	}
 	return false
 }
@@ -1885,11 +1899,9 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext models.UeContext) {
 		if ue.AccessAndMobilitySubscriptionData == nil {
 			ue.AccessAndMobilitySubscriptionData = models.NewAccessAndMobilitySubscriptionData()
 		}
-		if !ue.AccessAndMobilitySubscriptionData.HasSubscribedUeAmbr() {
-			ue.AccessAndMobilitySubscriptionData.SetSubscribedUeAmbr(*models.NewAmbrWithDefaults())
-		} else {
-			ue.AccessAndMobilitySubscriptionData.SetSubscribedUeAmbr(ueContext.GetSubUeAmbr())
-		}
+		// subUeAmbr is the subscribed UE-AMBR the source AMF retrieved from the UDM
+		// (TS 29.518 clause 6.1.6.2.25), so it is taken whether or not this UE already has one.
+		ue.AccessAndMobilitySubscriptionData.SetSubscribedUeAmbr(ueContext.GetSubUeAmbr())
 	}
 
 	if ueContext.GetSubRfsp() != 0 {

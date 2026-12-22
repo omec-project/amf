@@ -8,6 +8,7 @@ package producer
 import (
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/logger"
@@ -112,12 +113,14 @@ func AMFStatusChangeSubscribeModifyProcedure(subscriptionID string, subscription
 	} else {
 		logger.CommLog.Debugf("Modify AMF status subscription[%s]", subscriptionID)
 
-		currentSubscriptionData.SetGuamiList(currentSubscriptionData.GetGuamiList()[:0])
-
-		currentSubscriptionData.SetGuamiList(append(currentSubscriptionData.GetGuamiList(), subscriptionData.GetGuamiList()...))
+		// A new list rather than the stored one resliced: the stored value shares its backing
+		// array with what SendAmfStatusChangeNotify may be reading.
+		currentSubscriptionData.SetGuamiList(slices.Clone(subscriptionData.GetGuamiList()))
 		currentSubscriptionData.SetAmfStatusUri(subscriptionData.GetAmfStatusUri())
 
-		amfSelf.AMFStatusSubscriptions.Store(subscriptionID, currentSubscriptionData)
+		// Stored by value, like NewAMFStatusSubscription does: FindAMFStatusSubscription and
+		// SendAmfStatusChangeNotify assert models.SubscriptionDataAmf, not a pointer.
+		amfSelf.AMFStatusSubscriptions.Store(subscriptionID, *currentSubscriptionData)
 		return currentSubscriptionData, nil
 	}
 }

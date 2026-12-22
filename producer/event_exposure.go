@@ -96,7 +96,10 @@ func CreateAMFEventSubscriptionProcedure(createEventSubscription models.AmfCreat
 		}
 	}
 
-	eventList := subscription.GetEventList()
+	// A snapshot, not the subscription's own list: the subscription is published below, and
+	// the immediate-report loops read eventList after that, when a concurrent PATCH can
+	// replace or shift its elements. The flags and the loops must see the same events.
+	eventList := slices.Clone(subscription.GetEventList())
 	if eventList == nil {
 		problemDetails := utils.ProblemDetailsWithCause("Event list empty", http.StatusBadRequest, "Event list is empty", utils.CauseSubscriptionEventlistEmpty)
 		return nil, problemDetails

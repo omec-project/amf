@@ -79,6 +79,8 @@ func TestUEContextTransferRequestSendsRegistrationRequestAsMultipart(t *testing.
 		t.Fatal("expected response to be set")
 	}
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedMethod != http.MethodPost {
 		t.Fatalf("expected POST request, got %s", receivedMethod)
 	}

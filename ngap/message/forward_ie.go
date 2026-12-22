@@ -129,13 +129,14 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapType.MobilityRestrict
 		}
 	}
 
-	if ue.AmPolicyAssociation.ServAreaRes != nil {
+	// The Ok getter is nil-safe: a UE without an AM policy association has no service area
+	// restriction, where the field read used to panic.
+	if servAreaRes, ok := ue.AmPolicyAssociation.GetServAreaResOk(); ok {
 		mobilityRestrictionList.ServiceAreaInformation = new(ngapType.ServiceAreaInformation)
 		serviceAreaInformation := mobilityRestrictionList.ServiceAreaInformation
 
 		item := ngapType.ServiceAreaInformationItem{}
 		item.PLMNIdentity = ngapconv.PlmnIdToNgap(ue.PlmnId)
-		servAreaRes, _ := ue.AmPolicyAssociation.GetServAreaResOk()
 		var tacList []ngapType.TAC
 		for _, area := range servAreaRes.GetAreas() {
 			for _, tac := range area.GetTacs() {
