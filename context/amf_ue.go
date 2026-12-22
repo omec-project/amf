@@ -1127,7 +1127,9 @@ func (ue *AmfUe) Remove() {
 	}
 
 	if supi := ue.GetSupi(); len(supi) > 0 {
-		AMF_Self().UePool.Delete(supi)
+		// Only while the pool holds this context: a later registration of the same UE may have
+		// stored another one over it.
+		AMF_Self().UePool.CompareAndDelete(supi, ue)
 	}
 
 	if locked {
@@ -2242,8 +2244,8 @@ func (ueContext *AmfUe) PublishUeCtxtInfo(accessType models.AccessType) {
 
 // PublishUeCtxtInfoOnRemoval publishes an unconditional Del for the given access type, bypassing
 // buildKafkaSubscriberContext's dual-access Mod downgrade. Callers use this right before Remove()
-// tears down every access and deletes the UE from the pool, so the subscriber really is gone even
-// if the other access type's FSM state hasn't independently reached Deregistered.
+// tears down every access, so this context is gone even if the other access type's FSM state hasn't
+// independently reached Deregistered. A context that has replaced it in UePool has the same SUPI.
 func (ueContext *AmfUe) PublishUeCtxtInfoOnRemoval(accessType models.AccessType) {
 	if !*factory.AmfConfig.Configuration.KafkaInfo.EnableKafka {
 		return
