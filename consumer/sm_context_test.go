@@ -128,6 +128,8 @@ func TestSendCreateSmContextRequestIncludesRequestTypeAndN1Payload(t *testing.T)
 		t.Fatalf("expected smContextRef to be set from Location header, got %q", smContextRef)
 	}
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedMethod != http.MethodPost {
 		t.Fatalf("expected POST request, got %s", receivedMethod)
 	}
@@ -213,6 +215,8 @@ func TestSendUpdateSmContextRequestSendsN2InfoAsMultipart(t *testing.T) {
 		t.Fatalf("expected no problem detail, got %+v", problemDetail)
 	}
 
+	// Close waits for the handler, which orders its writes before these reads.
+	server.Close()
 	if receivedMethod != http.MethodPost {
 		t.Fatalf("expected POST request, got %s", receivedMethod)
 	}
