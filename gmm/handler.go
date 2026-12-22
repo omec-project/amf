@@ -56,6 +56,7 @@ var (
 	selectSmf                             = consumer.SelectSmf
 	sendCreateSmContextRequest            = consumer.SendCreateSmContextRequest
 	sendUpdateSmContextRequest            = consumer.SendUpdateSmContextRequest
+	sendUpdateSmContextActivateUpCnxState = consumer.SendUpdateSmContextActivateUpCnxState
 	getSubscribedNssaiForRegistration     = getSubscribedNssai
 	communicateWithUDMForRegistration     = communicateWithUDM
 	handleRequestedNssaiForRegistration   = handleRequestedNssai
@@ -64,6 +65,7 @@ var (
 	amPolicyControlCreateForRegistration  = consumer.AMPolicyControlCreate
 	sendRegistrationAcceptForRegistration = gmm_message.SendRegistrationAccept
 	sendRegistrationRejectForRegistration = gmm_message.SendRegistrationReject
+	sendServiceAcceptForServiceRequest    = sendServiceAccept
 )
 
 // removePendingPayloadFiles deletes the temp files openapi.Decode created for a pending
@@ -1269,7 +1271,7 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 				if smContext, ok := ue.SmContextFindByPDUSessionID(pduSessionId); ok {
 					// uplink data are pending for the corresponding PDU session identity
 					if hasUplinkData && smContext.AccessType() == models.ACCESSTYPE__3_GPP_ACCESS {
-						response, errResponse, problemDetail, err := consumer.SendUpdateSmContextActivateUpCnxState(
+						response, errResponse, problemDetail, err := sendUpdateSmContextActivateUpCnxState(
 							ctx, ue, smContext, anType)
 						if response == nil {
 							reactivationResult[pduSessionId] = true
@@ -1391,8 +1393,11 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 				return nil
 			}
 
-			smInfo := requestData.N2InfoContainer.SmInfo
-			smContext, exist := ue.SmContextFindByPDUSessionID(requestData.GetPduSessionId())
+			n2InfoContainer, _ := requestData.GetN2InfoContainerOk()
+			smInfo, _ := n2InfoContainer.GetSmInfoOk()
+			// The SM information's session ID is mandatory; the request's is optional and may be absent
+			// (TS 29.518 clauses 6.1.6.2.18 and 6.1.6.2.26).
+			smContext, exist := ue.SmContextFindByPDUSessionID(smInfo.GetPduSessionId())
 			if !exist {
 				ue.N1N2Message = nil
 				return fmt.Errorf("pdu session id does not exist")
@@ -1402,14 +1407,14 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 				if reactivationResult == nil {
 					reactivationResult = new([16]bool)
 				}
-				if allowedPsis[requestData.GetPduSessionId()] {
+				if allowedPsis[smInfo.GetPduSessionId()] {
 					// TODO: error handling
 					response, errRes, _, updateErr := consumer.SendUpdateSmContextChangeAccessType(ctx, ue, smContext, true)
 					if updateErr != nil {
 						return updateErr
 					} else if response == nil {
-						reactivationResult[requestData.GetPduSessionId()] = true
-						errPduSessionId = append(errPduSessionId, uint8(requestData.GetPduSessionId()))
+						reactivationResult[smInfo.GetPduSessionId()] = true
+						errPduSessionId = append(errPduSessionId, uint8(smInfo.GetPduSessionId()))
 						cause := nasMessage.Cause5GMMProtocolErrorUnspecified
 						if errRes != nil && errRes.HasJsonData() {
 							errJSON, _ := errRes.GetJsonDataOk()
@@ -1434,13 +1439,13 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 							if readErr != nil {
 								ue.GmmLog.Errorf("could not read N2 SM information: %+v", readErr)
 							}
-							ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, requestData.GetPduSessionId(),
+							ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(),
 								smContext.Snssai(), nil, binaryDataN2SmInformation)
 						}
 					}
 				} else {
 					ue.GmmLog.Warnf("UE was reachable but did not accept to re-activate the PDU Session[%d]",
-						requestData.GetPduSessionId())
+						smInfo.GetPduSessionId())
 					callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_REACHABLE_FOR_SESSION)
 				}
 			} else if smInfo.N2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_SETUP_REQ {
@@ -2278,15 +2283,22 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 	// TODO: workaround to send service accept in ICSR
 	ranUe.UeContextRequest = true
 	if serviceType == nasMessage.ServiceTypeSignalling {
-		err := sendServiceAccept(ue, anType, serviceType, ctxList, suList, nil, nil, nil, nil)
+		err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, nil, nil, nil, nil)
 		return err
 	}
 	n1n2Message := ue.N1N2Message
-	if n1n2Message != nil {
+	// The session whose pending N2 information is delivered below is left out of the uplink data
+	// reactivation, so it gets one setup item. Only a Mobile Terminated Services request delivers
+	// it: for another service type the session is reactivated as usual, or it would get none.
+	if n1n2Message != nil && serviceType == nasMessage.ServiceTypeMobileTerminatedServices {
 		requestData, _ := n1n2Message.Request.GetJsonDataOk()
-		if n1n2Message.Request.HasBinaryDataN2Information() {
-			if requestData.N2InfoContainer.N2InformationClass == models.N2INFORMATIONCLASS_SM {
-				targetPduSessionId = requestData.N2InfoContainer.SmInfo.PduSessionId
+		// The captured bytes say whether N2 information is pending. A message stored before they
+		// were captured may have only the file, which Payloads falls back to as well.
+		if len(n1n2Message.N2Info) != 0 || n1n2Message.Request.HasBinaryDataN2Information() {
+			n2InfoContainer, _ := requestData.GetN2InfoContainerOk()
+			if n2InfoContainer.GetN2InformationClass() == models.N2INFORMATIONCLASS_SM {
+				smInfo, _ := n2InfoContainer.GetSmInfoOk()
+				targetPduSessionId = smInfo.GetPduSessionId()
 			} else {
 				ue.N1N2Message = nil
 				return fmt.Errorf("service request triggered by Network has not implemented about non SM N2Info")
@@ -2303,7 +2315,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 
 			if pduSessionID != targetPduSessionId {
 				if uplinkDataPsi[pduSessionID] && smContext.AccessType() == models.ACCESSTYPE__3_GPP_ACCESS {
-					response, errRes, _, err := consumer.SendUpdateSmContextActivateUpCnxState(
+					response, errRes, _, err := sendUpdateSmContextActivateUpCnxState(
 						ctx, ue, smContext, models.ACCESSTYPE__3_GPP_ACCESS)
 					if err != nil {
 						ue.GmmLog.Errorf("SendUpdateSmContextActivateUpCnxState[pduSessionID:%d] Error: %+v",
@@ -2388,7 +2400,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 			removePendingPayloadFiles(n1n2Message)
 			// downlink signalling
 			if n2Info == nil {
-				err = sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+				err = sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 					reactivationResult, errPduSessionId, errCause)
 				if err != nil {
 					return err
@@ -2407,8 +2419,11 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 				return nil
 			}
 			// TODO: Area of validity for the N2 SM information
-			smInfo := requestData.N2InfoContainer.SmInfo
-			smContext, exist := ue.SmContextFindByPDUSessionID(requestData.GetPduSessionId())
+			n2InfoContainer, _ := requestData.GetN2InfoContainerOk()
+			smInfo, _ := n2InfoContainer.GetSmInfoOk()
+			// The SM information's session ID is mandatory; the request's is optional and may be absent
+			// (TS 29.518 clauses 6.1.6.2.18 and 6.1.6.2.26).
+			smContext, exist := ue.SmContextFindByPDUSessionID(smInfo.GetPduSessionId())
 			if !exist {
 				ue.N1N2Message = nil
 				return fmt.Errorf("service request triggered by Network error for pduSessionId does not exist")
@@ -2420,14 +2435,14 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 					if reactivationResult == nil {
 						reactivationResult = new([16]bool)
 					}
-					if allowPduSessionPsi[requestData.GetPduSessionId()] {
+					if allowPduSessionPsi[smInfo.GetPduSessionId()] {
 						response, errRes, _, err1 := consumer.SendUpdateSmContextChangeAccessType(
 							ctx, ue, smContext, true)
 						if err1 != nil {
 							return err1
 						} else if response == nil {
-							reactivationResult[requestData.GetPduSessionId()] = true
-							errPduSessionId = append(errPduSessionId, uint8(requestData.GetPduSessionId()))
+							reactivationResult[smInfo.GetPduSessionId()] = true
+							errPduSessionId = append(errPduSessionId, uint8(smInfo.GetPduSessionId()))
 							cause := nasMessage.Cause5GMMProtocolErrorUnspecified
 							if errRes != nil && errRes.HasJsonData() {
 								errJSON, _ := errRes.GetJsonDataOk()
@@ -2454,20 +2469,20 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 										ue.GmmLog.Errorf("error reading BinaryDataN2SmInformation: %+v", err1)
 									}
 									ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList,
-										requestData.GetPduSessionId(), smContext.Snssai(), nil, binaryDataN2SmInformation)
+										smInfo.GetPduSessionId(), smContext.Snssai(), nil, binaryDataN2SmInformation)
 								} else {
 									binaryDataN2SmInformation, err1 := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
 									if err1 != nil {
 										ue.GmmLog.Errorf("error reading BinaryDataN2SmInformation: %+v", err1)
 									}
 									ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList,
-										requestData.GetPduSessionId(), smContext.Snssai(), nil, binaryDataN2SmInformation)
+										smInfo.GetPduSessionId(), smContext.Snssai(), nil, binaryDataN2SmInformation)
 								}
 							}
 						}
 					} else {
 						ue.GmmLog.Warnf("UE was reachable but did not accept to re-activate the PDU Session[%d]",
-							requestData.GetPduSessionId())
+							smInfo.GetPduSessionId())
 						callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_REACHABLE_FOR_SESSION)
 					}
 				}
@@ -2488,7 +2503,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 						nasPdu, n2Info)
 				}
 			}
-			err = sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+			err = sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 				reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err
@@ -2496,7 +2511,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 		}
 		// downlink signaling
 		if ue.ConfigurationUpdateMessage != nil {
-			err := sendServiceAccept(ue, anType, serviceType, ctxList, suList,
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList,
 				acceptPduSessionPsi, reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err
@@ -2535,13 +2550,13 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 					return nil
 				}
 			}
-			err := sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 				reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err
 			}
 		} else {
-			err := sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 				reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err

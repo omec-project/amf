@@ -111,13 +111,6 @@ func HandleN1N2MessageTransferRequest(request *httpwrapper.Request) *httpwrapper
 	return httpwrapper.NewResponse(int(problemDetails.GetStatus()), nil, problemDetails)
 }
 
-// There are 4 possible return value for this function:
-//   - n1n2MessageTransferRspData: if AMF handle N1N2MessageTransfer Request successfully.
-//   - locationHeader: if response status code is 202, then it will return a non-empty string location header for
-//     response
-//   - problemDetails: if AMF reject the request due to application error, e.g. UE context not found.
-//   - TransferErr: if AMF reject the request due to procedure error, e.g. UE has an ongoing procedure.
-//
 // queuedTransferRequest is the request kept with a transfer that waits for the UE: its JSON data
 // only. The payloads travel as the bytes already read (N1N2Message.N1Msg and N2Info), and the
 // request's multipart file handles are removed by the HTTP handler once the procedure answers,
@@ -130,6 +123,13 @@ func queuedTransferRequest(requestData *models.N1N2MessageTransferReqData) model
 	return *request
 }
 
+// There are 4 possible return value for this function:
+//   - n1n2MessageTransferRspData: if AMF handle N1N2MessageTransfer Request successfully.
+//   - locationHeader: if response status code is 202, then it will return a non-empty string location header for
+//     response
+//   - problemDetails: if AMF reject the request due to application error, e.g. UE context not found.
+//   - TransferErr: if AMF reject the request due to procedure error, e.g. UE has an ongoing procedure.
+//
 // see TS 29.518 6.1.3.5.3.1 for more details.
 func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	n1n2MessageTransferRequest models.N1N2MessageTransferRequest) (
@@ -239,12 +239,12 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 		switch n2InfoContainer.GetN2InformationClass() {
 		case models.N2INFORMATIONCLASS_SM:
 			ue.ProducerLog.Debugf("receive N2 SM Message (PDU Session ID: %d)", requestData.GetPduSessionId())
-			// Checked before the transfer is forwarded or queued, since both paths dereference them,
-			// and the same as gmm's pendingSmInfo checks on delivery. smInfo is required for
-			// SM-class N2 information (TS 29.518 clause 6.1.6.2.15); n2InfoContent when an SMF
-			// related IE is transferred, which the N2 binary part is (TS 29.518 clause 6.1.6.2.26);
-			// and the S-NSSAI for a PDU Session Resource Setup Request (same clause), whose NGAP
-			// item carries it as mandatory (TS 38.413 clause 9.2.1.1).
+			// Checked before the transfer is forwarded or queued, since both the forwarding below and
+			// gmm's delivery to a paged UE dereference them. smInfo is required for SM-class N2
+			// information (TS 29.518 clause 6.1.6.2.15); n2InfoContent when an SMF related IE is
+			// transferred, which the N2 binary part is (TS 29.518 clause 6.1.6.2.26); and the S-NSSAI
+			// for a PDU Session Resource Setup Request (same clause), whose NGAP item carries it as
+			// mandatory (TS 38.413 clause 9.2.1.1).
 			smInfo, hasSmInfo := n2InfoContainer.GetSmInfoOk()
 			if !hasSmInfo {
 				return nil, "", utils.ProblemDetailsMandatoryIeMissing("Missing IE [SmInfo] in N2InfoContainer"), nil
@@ -253,7 +253,7 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			if !hasContent {
 				return nil, "", utils.ProblemDetailsMandatoryIeMissing("Missing IE [N2InfoContent] in N2SmInformation"), nil
 			}
-			// ngapIeType shall be present for SM N2 information (TS 29.518 clause 6.1.6.2.26). Only
+			// ngapIeType shall be present for SM N2 information (TS 29.518 clause 6.1.6.2.27). Only
 			// the types this AMF relays are accepted, before the UE is paged for one it couldn't
 			// deliver.
 			ngapIeType, hasNgapIeType := content.GetNgapIeTypeOk()
