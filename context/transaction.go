@@ -146,6 +146,48 @@ func (ue *AmfUe) DispatchSbiMsg(
 	}
 }
 
+// RunOnEventChannel runs fn on the UE's event channel, behind the work already queued there, and
+// waits until it has run. It reports false if fn has not run: the UE has no event channel, so
+// nothing has been serialized for it, the UE was removed first, or ctx ended first. In the last
+// case fn may still run later. It must not be called from the UE's own event channel, which
+// would wait for itself.
+func (ue *AmfUe) RunOnEventChannel(ctx context.Context, fn func()) bool {
+	ue.Mutex.Lock()
+	tx := ue.EventChannel
+	ue.Mutex.Unlock()
+	if tx == nil {
+		return false
+	}
+
+	ran := make(chan struct{})
+	msg := FuncMsg(func() {
+		defer close(ran)
+		fn()
+	})
+	// Not SubmitMessage, which waits for room in a full queue however long that takes.
+	select {
+	case tx.Message <- msg:
+	case <-tx.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+
+	select {
+	case <-ran:
+		return true
+	case <-ctx.Done():
+	case <-tx.done:
+	}
+	// fn may have removed the UE, which stops the goroutine right after it.
+	select {
+	case <-ran:
+		return true
+	default:
+		return false
+	}
+}
+
 // ueRemovedResponse answers a service request whose UE was removed before it was
 // handled: by then there is no context to act on.
 func ueRemovedResponse() SbiResponseMsg {

@@ -77,7 +77,8 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 
 	if context.AMF_Self().T3565Cfg.Enable {
 		cfg := context.AMF_Self().T3565Cfg
-		amfUe.T3565 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
+		var t3565 *context.Timer
+		t3565 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
 			amfUe.GmmLog.Warnf("T3565 expires, retransmit Notification (retry: %d)", expireTimes)
 			ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 		}, func() {
@@ -85,8 +86,15 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 			if amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
 				callback.SendN1N2TransferFailureNotification(amfUe, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 			}
-			amfUe.T3565 = nil // clear the timer
+			// Serialized with the UE's messages, which stop and clear T3565, and only while T3565 is
+			// still this timer: a later Notification may have started its own.
+			amfUe.RunSerialized(func() {
+				if amfUe.T3565 == t3565 {
+					amfUe.T3565 = nil // clear the timer
+				}
+			})
 		})
+		amfUe.T3565 = t3565
 	}
 }
 
@@ -374,12 +382,20 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 
 	if context.AMF_Self().T3522Cfg.Enable {
 		cfg := context.AMF_Self().T3522Cfg
-		amfUe.T3522 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
+		var t3522 *context.Timer
+		t3522 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
 			amfUe.GmmLog.Warnf("T3522 expires, retransmit Deregistration Request (retry: %d)", expireTimes)
 			ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 		}, func() {
 			amfUe.GmmLog.Warnf("T3522 Expires %d times, abort deregistration procedure", cfg.MaxRetryTimes)
-			amfUe.T3522 = nil // clear the timer
+			// Serialized with the UE's messages and with the abort of a replaced context's
+			// deregistration (abortReplacedDeregistration in gmm), which stop and clear T3522, and
+			// only while T3522 is still this timer: a later request may have started its own.
+			amfUe.RunSerialized(func() {
+				if amfUe.T3522 == t3522 {
+					amfUe.T3522 = nil // clear the timer
+				}
+			})
 			// Lawful Interception IRI-POI: each branch below that goes ahead deregisters the UE
 			// and removes its context, so it reports an AMFDeregistration before writing the
 			// state and an AMFIdentifierDeassociation after: Remove ends the binding on every
@@ -441,6 +457,7 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 				})
 			}
 		})
+		amfUe.T3522 = t3522
 	}
 }
 

@@ -58,12 +58,14 @@ const (
 var indexEnsureInitialBackoff = 1 * time.Second
 
 // dbWriteOp is one write to amf.data.amfState: an upsert of data or, when
-// removed is set, a delete, which closes removed once it has run. Either way it
-// is matched on filter, the UE's supi.
+// removed is set, a delete, which closes removed once it has run or been skipped
+// because superseded reported true. Either way it is matched on filter, the UE's
+// supi.
 type dbWriteOp struct {
-	filter  bson.M
-	data    bson.M
-	removed chan struct{}
+	filter     bson.M
+	data       bson.M
+	removed    chan struct{}
+	superseded func() bool
 }
 
 // dbWriter runs the writes to amf.data.amfState off the caller's goroutine,
@@ -101,6 +103,11 @@ func (w *dbWriter) start() {
 			go func() {
 				for op := range queue {
 					if op.removed != nil {
+						if op.superseded() {
+							logger.DataRepoLog.Infof("not deleting the stored context matching %v: the AMF holds another context of the UE", op.filter)
+							close(op.removed)
+							continue
+						}
 						if delErr := mongoapi.CommonDBClient.RestfulAPIDeleteOne(AmfUeDataColl, op.filter); delErr != nil {
 							logger.DataRepoLog.Warnln(delErr)
 						}
@@ -134,8 +141,11 @@ func (w *dbWriter) store(supi string, data bson.M) bool {
 // remove queues a delete behind every write already queued for the UE and
 // returns once it has run. A full queue is waited on rather than dropped:
 // nothing supersedes a dropped delete, so the document would stay.
-func (w *dbWriter) remove(supi string) {
-	op := dbWriteOp{filter: bson.M{"supi": supi}, removed: make(chan struct{})}
+//
+// superseded is asked when the delete's turn comes, not when it is queued, and
+// the delete is skipped if it reports true.
+func (w *dbWriter) remove(supi string, superseded func() bool) {
+	op := dbWriteOp{filter: bson.M{"supi": supi}, removed: make(chan struct{}), superseded: superseded}
 	w.queueFor(supi) <- op
 	<-op.removed
 }
@@ -481,13 +491,23 @@ func StoreContextInDB(ue *AmfUe) {
 // already queued for it, so that none of them can land afterwards, and returns
 // once the delete has run. It waits for the stores ahead of it on the same
 // queue, where it used to run at once and race them.
+//
+// The document is kept if UePool holds another context of the UE: it is matched
+// by SUPI alone, and is then what a restart of the AMF restores that context
+// from. The pool is read when the delete's turn comes. A context is pooled before
+// it is stored as registered, so one whose store is ahead of the delete is seen,
+// and the store of one pooled later lands behind the delete.
 func DeleteContextFromDB(ue *AmfUe) {
 	self := AMF_Self()
 	if self.EnableDbStore {
 		if !datastoreReady() {
 			return
 		}
-		amfUeWriter.remove(ue.GetSupi())
+		supi := ue.GetSupi()
+		amfUeWriter.remove(supi, func() bool {
+			held, ok := self.UePool.Load(supi)
+			return ok && held.(*AmfUe) != ue
+		})
 	}
 }
 
@@ -644,7 +664,8 @@ const restoreAttempts = 3
 
 // RemoveUeAndDeleteItsContext removes the UE and deletes its stored context, and keeps a
 // lookup in between from restoring that context: the UE is marked before it leaves the
-// pool, and the mark is cleared once the delete -- synchronous -- has landed.
+// pool, and the mark is cleared once the delete -- synchronous -- has landed. If the pool
+// holds another context of the UE, both that context and the stored one stay.
 func RemoveUeAndDeleteItsContext(ue *AmfUe) {
 	if supi := ue.GetSupi(); len(supi) > 0 {
 		markBeingDeleted(supi)

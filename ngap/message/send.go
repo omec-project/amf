@@ -790,7 +790,8 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 
 	if context.AMF_Self().T3513Cfg.Enable {
 		cfg := context.AMF_Self().T3513Cfg
-		ue.T3513 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
+		var t3513 *context.Timer
+		t3513 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
 			ue.GmmLog.Warnf("T3513 expires, retransmit Paging (retry: %d)", expireTimes)
 			context.AMF_Self().AmfRanPool.Range(func(key, value any) bool {
 				ran := value.(*context.AmfRan)
@@ -804,11 +805,18 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 			})
 		}, func() {
 			ue.GmmLog.Warnf("T3513 expires %d times, abort paging procedure", cfg.MaxRetryTimes)
-			ue.T3513 = nil // clear the timer
+			// Serialized with the UE's messages, which stop and clear T3513, and only while T3513 is
+			// still this timer: a later paging may have started its own.
+			ue.RunSerialized(func() {
+				if ue.T3513 == t3513 {
+					ue.T3513 = nil // clear the timer
+				}
+			})
 			if ue.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
 				callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 			}
 		})
+		ue.T3513 = t3513
 	}
 }
 

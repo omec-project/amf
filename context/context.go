@@ -289,12 +289,17 @@ func (context *AMFContext) DeleteEventSubscription(subscriptionID string) {
 	}
 }
 
-func (context *AMFContext) AddAmfUeToUePool(ue *AmfUe, supi string) {
+// AddAmfUeToUePool stores ue in the pool under supi, and returns the other context of the UE it
+// replaced there, or nil if there was none.
+func (context *AMFContext) AddAmfUeToUePool(ue *AmfUe, supi string) (replaced *AmfUe) {
 	if len(supi) == 0 {
 		logger.ContextLog.Errorf("Supi is nil")
 	}
 	ue.SetSupi(supi)
-	context.UePool.Store(supi, ue)
+	if previous, loaded := context.UePool.Swap(supi, ue); loaded && previous.(*AmfUe) != ue {
+		replaced = previous.(*AmfUe)
+	}
+	return replaced
 }
 
 func (context *AMFContext) NewAmfUe(supi string) *AmfUe {
