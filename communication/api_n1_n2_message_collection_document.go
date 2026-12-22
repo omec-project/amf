@@ -22,7 +22,6 @@ package communication
 import (
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/omec-project/amf/logger"
@@ -37,8 +36,20 @@ import (
 // Namf_Communication N1N2 Message Transfer (UE Specific) service Operation
 func HTTPN1N2MessageTransfer(c *gin.Context) {
 	logger.CommLog.Infoln("Handle Post /ue-contexts/:ueContextId/n1-n2-messages")
+	// JsonData is left to the decoder, so a body without its JSON part reaches the producer
+	// as missing containers instead of as an empty transfer.
 	var n1n2MessageTransferRequest models.N1N2MessageTransferRequest
-	n1n2MessageTransferRequest.SetJsonData(*models.NewN1N2MessageTransferReqData())
+	// The decoder writes each binary part to a temp file. The procedure reads and removes the
+	// ones it uses, and keeps their bytes for a queued transfer; this removes whatever is left
+	// when decoding or the procedure rejects the request first. The procedure has finished by
+	// the time the handler returns: the dispatch waits for its result.
+	defer func() {
+		removeMultipartTempFiles(
+			n1n2MessageTransferRequest.GetBinaryDataN1Message(),
+			n1n2MessageTransferRequest.GetBinaryDataN2Information(),
+			n1n2MessageTransferRequest.GetBinaryMtData(),
+		)
+	}()
 
 	requestBody, err := c.GetRawData()
 	if err != nil {
@@ -48,15 +59,19 @@ func HTTPN1N2MessageTransfer(c *gin.Context) {
 		return
 	}
 
+	// Media types are case-insensitive (RFC 9110 section 8.3.1): MediaType returns the media type
+	// in lower case, and Decode accepts the header in any case.
 	contentType := c.GetHeader("Content-Type")
-	s := strings.Split(contentType, ";")
-	switch s[0] {
-	case "application/json":
-		err = fmt.Errorf("N1 and N2 datas are both Empty in N1N2MessgeTransfer")
-	case "multipart/related":
-		err = openapi.Decode(&n1n2MessageTransferRequest, requestBody, contentType)
-	default:
-		err = fmt.Errorf("wrong content type")
+	mediaType, err := openapi.MediaType(contentType)
+	if err == nil {
+		switch mediaType {
+		case openapi.MediaTypeJSON:
+			err = fmt.Errorf("N1 and N2 datas are both Empty in N1N2MessgeTransfer")
+		case openapi.MediaTypeMultipartRelated:
+			err = openapi.Decode(&n1n2MessageTransferRequest, requestBody, contentType)
+		default:
+			err = fmt.Errorf("wrong content type")
+		}
 	}
 
 	if err != nil {

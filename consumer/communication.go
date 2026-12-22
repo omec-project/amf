@@ -101,6 +101,11 @@ func buildAmPolicyReqTriggers(triggers []models.RequestTrigger) (amPolicyReqTrig
 	return
 }
 
+// regRequestContentID is the Content-ID that openapi.MultipartEncode gives the registration
+// request part of a UEContextTransferRequest: the model fixes it to the field name. The JSON's
+// contentId must carry that value (TS 29.571 clause 5.4.4.14).
+const regRequestContentID = "binaryDataN1Message"
+
 func UEContextTransferRequest(
 	ctx context.Context, ue *amf_context.AmfUe, accessType models.AccessType, transferReason models.TransferReason) (
 	ueContextTransferRspData *models.UeContextTransferRspData, problemDetails *models.ProblemDetails, err error,
@@ -132,7 +137,7 @@ func UEContextTransferRequest(
 			defer regRequestFile.Close()
 		}
 
-		ueContextTransferReqData.SetRegRequest(*models.NewN1MessageContainer(models.N1MESSAGECLASS__5_GMM, *models.NewRefToBinaryData("n1Msg")))
+		ueContextTransferReqData.SetRegRequest(*models.NewN1MessageContainer(models.N1MESSAGECLASS__5_GMM, *models.NewRefToBinaryData(regRequestContentID)))
 	}
 
 	// guti format is defined at TS 29.518 Table 6.1.3.2.2-1 5g-guti-[0-9]{5,6}[0-9a-fA-F]{14}
