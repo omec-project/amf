@@ -620,9 +620,10 @@ func unmarkedNow() (counts [len(unmarked)]uint64) {
 }
 
 // restoreMu makes a release's mark and a lookup's last check-and-publish exclusive. A
-// lookup that publishes first has its UE taken out of UePool by the release that
-// follows, since Remove deletes by SUPI; one that checks after the mark finds it. Both
-// hold it for map operations only, never across the datastore.
+// lookup that checks after the mark finds it. One that publishes first has its UE taken
+// out of UePool by the release that follows, if that release is of the context it
+// published: Remove deletes no other. Both hold it for map operations only, never across
+// the datastore.
 var restoreMu sync.Mutex
 
 // releasingAmfUeNgapIDs counts, per AMF-UE-NGAP-ID, the removals that have taken a RanUe holding
@@ -757,7 +758,8 @@ func dbFetchOnce(collName string, filter bson.M) (ue *AmfUe, readAgain bool, rel
 	// Checked against a release under the lock its mark takes, and published in the same
 	// hold. A release of this UE is either already marked when the check runs, and the
 	// check sees the mark or the shard its clearing moved, or it cannot mark until the
-	// publication is done, and its Remove then takes the UE out of UePool.
+	// publication is done, and its Remove then takes the UE out of UePool if this is the
+	// context it releases.
 	shard := unmarkedShard(ue.Supi)
 	restoreMu.Lock()
 	// Not published while a removal is releasing the id the restored RanUe holds, which it does
