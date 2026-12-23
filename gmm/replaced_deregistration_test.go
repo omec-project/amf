@@ -7,6 +7,7 @@ import (
 	ctxt "context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/factory"
 	ngaputil "github.com/omec-project/amf/ngap/util"
+	"github.com/omec-project/nas/v2/nasMessage"
 	"github.com/omec-project/ngap/v2/ngapType"
 	"github.com/omec-project/openapi/v2/models"
 )
@@ -170,28 +172,60 @@ func TestAnInitialRegistrationAbortsTheDeregistrationItReplaces(t *testing.T) {
 	}
 }
 
-// A replaced context that is busy holds the registration up for no longer than the wait allows.
+// A replaced context that is busy holds the registration up for no longer than the wait allows. Its
+// deregistration is still aborted once it is free, even if its queue had no room during the wait.
 func TestAReplacedContextDoesNotHoldARegistrationPastItsContext(t *testing.T) {
+	const access = models.ACCESSTYPE__3_GPP_ACCESS
+	disableKafkaForRelayTest(t)
 	serveOneGuami(t)
+	dereg, _ := observeDeregistrations(t)
 	old := context.AMF_Self().NewAmfUe("")
+	old.State[access].Set(context.DeregistrationInitiated)
+	old.DeregistrationTargetAccessType = nasMessage.AccessType3GPP
 	old.SetEventChannel(t.Context())
 	busy := make(chan struct{})
 	old.RunSerialized(func() { <-busy })
+	for range cap(old.EventChannel.Message) + 1 { // the queue, and one waiting for room in it
+		go old.RunSerialized(func() {})
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(old.EventChannel.Message) < cap(old.EventChannel.Message) {
+		if time.Now().After(deadline) {
+			t.Fatal("the queue never filled up")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release := sync.OnceFunc(func() { close(busy) })
 	t.Cleanup(func() {
-		close(busy)
-		old.Remove()
+		release()
+		if !old.IsRemoved() {
+			old.Remove()
+		}
 	})
 
 	ctx, cancel := ctxt.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		abortReplacedDeregistration(ctx, old, models.ACCESSTYPE__3_GPP_ACCESS)
+		abortReplacedDeregistration(ctx, old, access)
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the registration is still waiting for the replaced context")
+	}
+
+	release()
+	// The removal ends the channel's goroutine, after which it takes no message.
+	deadline = time.Now().Add(5 * time.Second)
+	for old.EventChannel.SubmitMessage(context.FuncMsg(func() {})) {
+		if time.Now().After(deadline) {
+			t.Fatal("the deregistration was never aborted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if len(*dereg) != 1 {
+		t.Errorf("reported %d deregistrations, want 1", len(*dereg))
 	}
 }

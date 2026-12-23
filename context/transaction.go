@@ -149,8 +149,8 @@ func (ue *AmfUe) DispatchSbiMsg(
 // RunOnEventChannel runs fn on the UE's event channel, behind the work already queued there, and
 // waits until it has run. It reports false if fn has not run: the UE has no event channel, so
 // nothing has been serialized for it, the UE was removed first, or ctx ended first. In the last
-// case fn may still run later. It must not be called from the UE's own event channel, which
-// would wait for itself.
+// case fn still runs later, unless the UE is removed before its turn. It must not be called from
+// the UE's own event channel, which would wait for itself.
 func (ue *AmfUe) RunOnEventChannel(ctx context.Context, fn func()) bool {
 	ue.Mutex.Lock()
 	tx := ue.EventChannel
@@ -170,6 +170,8 @@ func (ue *AmfUe) RunOnEventChannel(ctx context.Context, fn func()) bool {
 	case <-tx.done:
 		return false
 	case <-ctx.Done():
+		// Only the wait is over: fn is queued once there is room, or dropped with the UE.
+		go tx.SubmitMessage(msg)
 		return false
 	}
 

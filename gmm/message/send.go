@@ -63,6 +63,9 @@ var (
 	liReportDeregistration     = lawfulintercept.ReportDeregistration
 )
 
+// SendNotification must be called on the UE's event channel. T3565, which it starts, is stopped and
+// cleared there, and its last expiry is handled there, so not before this has recorded the timer,
+// however short it is.
 func SendNotification(ue *context.RanUe, nasMsg []byte) {
 	if ue == nil {
 		logger.GmmLog.Errorln("RanUe is nil")
@@ -83,14 +86,17 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 			ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 		}, func() {
 			amfUe.GmmLog.Warnf("T3565 Expires %d times, abort notification procedure", cfg.MaxRetryTimes)
-			if amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
-				callback.SendN1N2TransferFailureNotification(amfUe, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
-			}
 			// Serialized with the UE's messages, which stop and clear T3565, and only while T3565 is
-			// still this timer: a later Notification may have started its own.
+			// still this timer: one queued ahead of this may have answered the Notification, or
+			// started another, whose message must not be reported as failed.
 			amfUe.RunSerialized(func() {
-				if amfUe.T3565 == t3565 {
-					amfUe.T3565 = nil // clear the timer
+				if amfUe.T3565 != t3565 {
+					amfUe.GmmLog.Infoln("T3565 abort is stale (the timer was stopped or replaced); nothing to do")
+					return
+				}
+				amfUe.T3565 = nil // clear the timer
+				if amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
+					callback.SendN1N2TransferFailureNotification(amfUe, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 				}
 			})
 		})
@@ -354,6 +360,8 @@ func SendSecurityModeCommand(ue *context.RanUe, anType models.AccessType, eapSuc
 	}
 }
 
+// SendDeregistrationRequest must be called on the UE's event channel, for T3522 as SendNotification
+// for T3565.
 func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrationRequired bool, cause5GMM uint8) {
 	if ue == nil {
 		logger.GmmLog.Error("RanUe is nil")
@@ -388,14 +396,6 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 			ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 		}, func() {
 			amfUe.GmmLog.Warnf("T3522 Expires %d times, abort deregistration procedure", cfg.MaxRetryTimes)
-			// Serialized with the UE's messages and with the abort of a replaced context's
-			// deregistration (abortReplacedDeregistration in gmm), which stop and clear T3522, and
-			// only while T3522 is still this timer: a later request may have started its own.
-			amfUe.RunSerialized(func() {
-				if amfUe.T3522 == t3522 {
-					amfUe.T3522 = nil // clear the timer
-				}
-			})
 			// Lawful Interception IRI-POI: each branch below that goes ahead deregisters the UE
 			// and removes its context, so it reports an AMFDeregistration before writing the
 			// state and an AMFIdentifierDeassociation after: Remove ends the binding on every
@@ -405,57 +405,61 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 			// Remove() deletes the whole UE; publish the Del first or a resolved-SUPI subscriber is
 			// left stale in Kafka (the Add published on SUPI resolution never gets a matching Del).
 			// Serialized with the EventChannel so this can't race an in-flight NAS message for the
-			// same UE (e.g. a concurrent DeregistrationAccept publishing a Del itself). Each branch
-			// re-checks inside the closure that the access is still DeregistrationInitiated: a
-			// DeregistrationAccept already queued ahead of this one can advance the UE past it before
-			// this runs, and this abort is then stale.
-			switch accessType {
-			case nasMessage.AccessType3GPP:
-				amfUe.GmmLog.Warnln("UE accessType[3GPP] transfer to Deregistered state")
-				amfUe.RunSerialized(func() {
+			// same UE (e.g. a concurrent DeregistrationAccept publishing a Del itself), nor the abort
+			// of a replaced context's deregistration (abortReplacedDeregistration in gmm). One closure
+			// for the check, the clearing and the removal, so that nothing runs between them.
+			amfUe.RunSerialized(func() {
+				// Whatever ran ahead of this may have stopped T3522, or started another deregistration
+				// with its own. The state alone does not tell that one from this.
+				if amfUe.T3522 != t3522 {
+					amfUe.GmmLog.Infoln("T3522 abort is stale (the timer was stopped or replaced); skipping removal")
+					return
+				}
+				amfUe.T3522 = nil // clear the timer
+				// Each branch re-checks that the access is still DeregistrationInitiated: a message
+				// other than a DeregistrationAccept ends the procedure and leaves T3522 running.
+				switch accessType {
+				case nasMessage.AccessType3GPP:
 					if amfUe.State[models.ACCESSTYPE__3_GPP_ACCESS].Current() != context.DeregistrationInitiated {
 						amfUe.GmmLog.Infof("T3522 abort for accessType[3GPP] is stale (state is now %v); skipping removal",
 							amfUe.State[models.ACCESSTYPE__3_GPP_ACCESS].Current())
 						return
 					}
+					amfUe.GmmLog.Warnln("UE accessType[3GPP] transfer to Deregistered state")
 					liReportDeregistration(amfUe, true, lawfulintercept.DeregistrationScope(accessType), nil)
 					amfUe.State[models.ACCESSTYPE__3_GPP_ACCESS].Set(context.Deregistered)
 					lawfulintercept.ReportIdentifierDeassociation(amfUe, nil)
 					amfUe.PublishUeCtxtInfoOnRemoval(models.ACCESSTYPE__3_GPP_ACCESS)
 					amfUe.Remove()
-				})
-			case nasMessage.AccessTypeNon3GPP:
-				amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
-				amfUe.RunSerialized(func() {
+				case nasMessage.AccessTypeNon3GPP:
 					if amfUe.State[models.ACCESSTYPE_NON_3_GPP_ACCESS].Current() != context.DeregistrationInitiated {
 						amfUe.GmmLog.Infof("T3522 abort for accessType[Non3GPP] is stale (state is now %v); skipping removal",
 							amfUe.State[models.ACCESSTYPE_NON_3_GPP_ACCESS].Current())
 						return
 					}
+					amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
 					liReportDeregistration(amfUe, true, lawfulintercept.DeregistrationScope(accessType), nil)
 					amfUe.State[models.ACCESSTYPE_NON_3_GPP_ACCESS].Set(context.Deregistered)
 					lawfulintercept.ReportIdentifierDeassociation(amfUe, nil)
 					amfUe.PublishUeCtxtInfoOnRemoval(models.ACCESSTYPE_NON_3_GPP_ACCESS)
 					amfUe.Remove()
-				})
-			default:
-				amfUe.GmmLog.Warnln("UE accessType[3GPP] transfer to Deregistered state")
-				amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
-				amfUe.RunSerialized(func() {
+				default:
 					threeGppDeregistering := amfUe.State[models.ACCESSTYPE__3_GPP_ACCESS].Current() == context.DeregistrationInitiated
 					non3GppDeregistering := amfUe.State[models.ACCESSTYPE_NON_3_GPP_ACCESS].Current() == context.DeregistrationInitiated
 					if !threeGppDeregistering && !non3GppDeregistering {
 						amfUe.GmmLog.Infoln("T3522 abort for both access types is stale; skipping removal")
 						return
 					}
+					amfUe.GmmLog.Warnln("UE accessType[3GPP] transfer to Deregistered state")
+					amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
 					liReportDeregistration(amfUe, true, lawfulintercept.DeregistrationScope(nasMessage.AccessTypeBoth), nil)
 					amfUe.State[models.ACCESSTYPE__3_GPP_ACCESS].Set(context.Deregistered)
 					amfUe.State[models.ACCESSTYPE_NON_3_GPP_ACCESS].Set(context.Deregistered)
 					lawfulintercept.ReportIdentifierDeassociation(amfUe, nil)
 					amfUe.PublishUeCtxtInfoOnRemoval(models.ACCESSTYPE__3_GPP_ACCESS)
 					amfUe.Remove()
-				})
-			}
+				}
+			})
 		})
 		amfUe.T3522 = t3522
 	}

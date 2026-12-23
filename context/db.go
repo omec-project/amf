@@ -496,7 +496,8 @@ func StoreContextInDB(ue *AmfUe) {
 // by SUPI alone, and is then what a restart of the AMF restores that context
 // from. The pool is read when the delete's turn comes. A context is pooled before
 // it is stored as registered, so one whose store is ahead of the delete is seen,
-// and the store of one pooled later lands behind the delete.
+// and the store of one pooled later, even while the delete runs, lands behind the
+// delete: the UE's queue has one worker. So no lock is held across the two.
 func DeleteContextFromDB(ue *AmfUe) {
 	self := AMF_Self()
 	if self.EnableDbStore {

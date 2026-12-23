@@ -267,8 +267,10 @@ func AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 	}
 
 	if ue != nil {
-		// use go routine to write response first to ensure the order of the procedure
-		go func() {
+		// use go routine to write response first to ensure the order of the procedure. It only queues
+		// the work: the paging starts T3513, which the UE's messages stop on its event channel. Not
+		// queued from here, since this runs on that channel, and would wait for itself if it were full.
+		go ue.RunSerialized(func() {
 			// UE is CM-Connected State
 			if ue.HasLiveRanConnection(models.ACCESSTYPE__3_GPP_ACCESS) {
 				gmm_message.SendConfigurationUpdateCommand(ue, models.ACCESSTYPE__3_GPP_ACCESS, nil)
@@ -292,7 +294,7 @@ func AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 				}
 				ngap_message.SendPaging(ue, pkg)
 			}
-		}()
+		})
 	}
 	return nil
 }

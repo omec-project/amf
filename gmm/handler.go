@@ -1107,7 +1107,8 @@ const replacedDeregistrationWait = 10 * time.Second
 // is registered. No removal is published here: it names the UE by SUPI, which the new context has.
 //
 // It runs on the replaced context's event channel, where NetworkInitiatedDeregistrationProcedure
-// also runs, so one that is still releasing PDU sessions there finishes first.
+// also runs, so one that is still releasing PDU sessions there finishes first. If that takes longer
+// than the wait, the registration goes on and the abort follows when its turn comes.
 func abortReplacedDeregistration(ctx ctxt.Context, replaced *context.AmfUe, anType models.AccessType) {
 	waitCtx, cancel := ctxt.WithTimeout(ctx, replacedDeregistrationWait)
 	defer cancel()

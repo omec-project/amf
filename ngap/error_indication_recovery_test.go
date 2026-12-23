@@ -69,6 +69,15 @@ func stopPagingTimer(amfUe *context.AmfUe) {
 	}
 }
 
+// awaitRecovery waits for the recovery an error indication queued on the UE's event channel.
+func awaitRecovery(t *testing.T, amfUe *context.AmfUe) {
+	t.Helper()
+
+	if !amfUe.RunOnEventChannel(t.Context(), func() {}) {
+		t.Fatal("the error indication queued nothing on the UE's event channel")
+	}
+}
+
 // The defect: the AMF chose N2 over paging because the UE looked connected, the write
 // succeeded, and it answered N1N2_TRANSFER_INITIATED -- so nothing upstream retries. This
 // indication is the only notice it gets that the message went nowhere.
@@ -83,6 +92,7 @@ func TestErrorIndicationForAStaleUeIdReleasesTheContextAndPages(t *testing.T) {
 
 	recoverPendingMessageAfterStaleUeNgapID(ran, amfUeNgapIDIe(amfUeNgapID), nil,
 		staleUeErrorIndication())
+	awaitRecovery(t, amfUe)
 
 	if context.AMF_Self().RanUeFindByAmfUeNgapIDLocal(amfUeNgapID) != nil {
 		t.Error("the stale UE context is still held; the next transfer would repeat the failure")
@@ -148,6 +158,7 @@ func TestErrorIndicationWithNothingPendingDoesNotPage(t *testing.T) {
 
 	recoverPendingMessageAfterStaleUeNgapID(ran, amfUeNgapIDIe(amfUeNgapID), nil,
 		staleUeErrorIndication())
+	awaitRecovery(t, amfUe)
 
 	if context.AMF_Self().RanUeFindByAmfUeNgapIDLocal(amfUeNgapID) != nil {
 		t.Error("the stale UE context should still be released even with nothing pending")
@@ -212,6 +223,7 @@ func TestHandleErrorIndicationRecoversThroughTheRealMessage(t *testing.T) {
 	}
 
 	HandleErrorIndication(ran, pdu)
+	awaitRecovery(t, amfUe)
 
 	if context.AMF_Self().RanUeFindByAmfUeNgapIDLocal(amfUeNgapID) != nil {
 		t.Error("HandleErrorIndication left the stale UE context in place")
@@ -220,5 +232,30 @@ func TestHandleErrorIndicationRecoversThroughTheRealMessage(t *testing.T) {
 	if got := amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure; got != context.OnGoingProcedurePaging {
 		t.Errorf("ongoing procedure after HandleErrorIndication = %q, want %q",
 			got, context.OnGoingProcedurePaging)
+	}
+}
+
+// The paging starts T3513, which the UE's messages stop on its event channel, so the recovery waits
+// its turn there. A message ahead of it may have delivered what was pending, and then nothing is
+// left to page for.
+func TestErrorIndicationRecoveryWaitsForTheUesMessages(t *testing.T) {
+	ran, ranUe, amfUe := ranWithPagedUe(t, 16)
+	t.Cleanup(func() { stopPagingTimer(amfUe) })
+	busy := make(chan struct{})
+	amfUe.RunSerialized(func() {
+		<-busy
+		amfUe.N1N2Message = nil // delivered
+	})
+
+	recoverPendingMessageAfterStaleUeNgapID(ran, amfUeNgapIDIe(ranUe.AmfUeNgapId), nil,
+		staleUeErrorIndication())
+	if got := amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure; got == context.OnGoingProcedurePaging {
+		t.Error("the paging started while one of the UE's messages was being handled")
+	}
+	close(busy)
+	awaitRecovery(t, amfUe)
+
+	if got := amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure; got == context.OnGoingProcedurePaging {
+		t.Error("the UE was paged for a message already delivered")
 	}
 }

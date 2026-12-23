@@ -4,6 +4,10 @@
 package message
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,5 +93,169 @@ func TestALastExpiryClearsTheTimerOnTheEventChannel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An expiry can be queued behind messages that stop its timer and start the next one. It must then
+// leave the new procedure alone: here it would remove a UE whose second deregistration has only
+// just started.
+func TestAStaleT3522ExpiryLeavesALaterDeregistrationAlone(t *testing.T) {
+	self := context.AMF_Self()
+	original, config := self.T3522Cfg, factory.AmfConfig.Configuration
+	t.Cleanup(func() { self.T3522Cfg, factory.AmfConfig.Configuration = original, config })
+	noKafka := false
+	factory.AmfConfig.Configuration = &factory.Configuration{KafkaInfo: factory.KafkaInfo{EnableKafka: &noKafka}}
+
+	ranUe := relayingUe(t)
+	ue := ranUe.AmfUe
+	ue.TxLog = logger.GmmLog
+	ue.State = map[models.AccessType]*fsm.State{
+		models.ACCESSTYPE__3_GPP_ACCESS: fsm.NewState(context.DeregistrationInitiated),
+	}
+	ue.SetEventChannel(t.Context())
+	t.Cleanup(func() {
+		if !ue.IsRemoved() {
+			ue.Remove()
+		}
+	})
+
+	var second *context.Timer
+	ue.RunOnEventChannel(t.Context(), func() {
+		// Queued now, so ahead of the expiry: the first deregistration ends and another starts.
+		ue.RunSerialized(func() {
+			ue.T3522.Stop()
+			self.T3522Cfg = factory.TimerValue{Enable: true, ExpireTime: time.Hour}
+			SendDeregistrationRequest(ranUe, nasMessage.AccessType3GPP, true, 0)
+			second = ue.T3522
+		})
+		self.T3522Cfg = factory.TimerValue{Enable: true, ExpireTime: time.Millisecond}
+		SendDeregistrationRequest(ranUe, nasMessage.AccessType3GPP, true, 0)
+		time.Sleep(50 * time.Millisecond) // the first timer runs out behind the closure above
+	})
+
+	// Behind the expiry, and run only if it did not remove the UE.
+	if !ue.RunOnEventChannel(t.Context(), func() {
+		if ue.T3522 != second {
+			t.Error("the first timer's expiry cleared the second timer")
+		}
+		second.Stop()
+	}) {
+		t.Error("the first timer's expiry removed the UE during its second deregistration")
+	}
+}
+
+// The same for the timers whose expiry reports a message as failed: one that was answered while the
+// expiry was queued must not be.
+func TestAStaleExpiryReportsNoFailedTransfer(t *testing.T) {
+	self := context.AMF_Self()
+	for _, c := range []struct {
+		name  string
+		cfg   *factory.TimerValue
+		start func(*context.RanUe)
+		timer func(*context.AmfUe) **context.Timer
+	}{
+		{
+			"T3565", &self.T3565Cfg,
+			func(ue *context.RanUe) { SendNotification(ue, nil) },
+			func(ue *context.AmfUe) **context.Timer { return &ue.T3565 },
+		},
+		{
+			"T3513", &self.T3513Cfg,
+			func(ue *context.RanUe) { ngap_message.SendPaging(ue.AmfUe, nil) },
+			func(ue *context.AmfUe) **context.Timer { return &ue.T3513 },
+		},
+	} {
+		for _, answered := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s answered=%t", c.name, answered), func(t *testing.T) {
+				original := *c.cfg
+				t.Cleanup(func() { *c.cfg = original })
+				*c.cfg = factory.TimerValue{Enable: true, ExpireTime: time.Millisecond}
+
+				var failures atomic.Int32
+				smf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					failures.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				t.Cleanup(smf.Close)
+
+				ranUe := relayingUe(t)
+				ue := ranUe.AmfUe
+				ue.TxLog = logger.GmmLog
+				ue.OnGoing = map[models.AccessType]*context.OnGoingProcedureWithPrio{
+					models.ACCESSTYPE__3_GPP_ACCESS: {Procedure: context.OnGoingProcedurePaging},
+				}
+				data := models.NewN1N2MessageTransferReqData()
+				data.SetN1n2FailureTxfNotifURI(smf.URL)
+				ue.N1N2Message = &context.N1N2Message{
+					Request: models.N1N2MessageTransferRequest{JsonData: data},
+					Status:  models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE,
+				}
+				ue.SetEventChannel(t.Context())
+				t.Cleanup(ue.Remove)
+
+				ue.RunOnEventChannel(t.Context(), func() {
+					// Queued now, so ahead of the expiry, and run once this handler has returned, so
+					// after the timer has started.
+					ue.RunSerialized(func() {
+						if timer := c.timer(ue); answered {
+							(*timer).Stop()
+							*timer = nil
+						}
+					})
+					c.start(ranUe)
+					time.Sleep(50 * time.Millisecond) // the timer runs out behind the closure above
+				})
+				ue.RunOnEventChannel(t.Context(), func() {}) // behind the expiry
+
+				want := int32(1)
+				if answered {
+					want = 0
+				}
+				if got := failures.Load(); got != want {
+					t.Errorf("reported %d failed transfers, want %d", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A timer can run out before the call that starts it has recorded it. Its last expiry is handled on
+// the event channel, so behind the handler that made the call, and finds the timer recorded: it must
+// not be taken for a stale one, which would leave the timer set for good.
+func TestAnImmediateExpiryIsNotTakenForAStaleOne(t *testing.T) {
+	self := context.AMF_Self()
+	t3513, t3522, t3565 := self.T3513Cfg, self.T3522Cfg, self.T3565Cfg
+	t.Cleanup(func() { self.T3513Cfg, self.T3522Cfg, self.T3565Cfg = t3513, t3522, t3565 })
+	immediate := factory.TimerValue{Enable: true, ExpireTime: time.Nanosecond}
+	self.T3513Cfg, self.T3522Cfg, self.T3565Cfg = immediate, immediate, immediate
+
+	// Not DeregistrationInitiated, so the T3522 abort leaves the UE in place.
+	ranUe := relayingUe(t)
+	ue := ranUe.AmfUe
+	ue.TxLog = logger.GmmLog
+	ue.State = map[models.AccessType]*fsm.State{
+		models.ACCESSTYPE__3_GPP_ACCESS: fsm.NewState(context.Registered),
+	}
+	ue.OnGoing = map[models.AccessType]*context.OnGoingProcedureWithPrio{
+		models.ACCESSTYPE__3_GPP_ACCESS: {Procedure: context.OnGoingProcedureNothing},
+	}
+	ue.SetEventChannel(t.Context())
+	t.Cleanup(ue.Remove)
+
+	for range 50 {
+		ue.RunOnEventChannel(t.Context(), func() {
+			ngap_message.SendPaging(ue, nil)
+			SendDeregistrationRequest(ranUe, nasMessage.AccessType3GPP, true, 0)
+			SendNotification(ranUe, nil)
+		})
+		deadline := time.Now().Add(5 * time.Second)
+		for cleared := false; !cleared; {
+			if time.Now().After(deadline) {
+				t.Fatal("an expiry was taken for a stale one")
+			}
+			ue.RunOnEventChannel(t.Context(), func() {
+				cleared = ue.T3513 == nil && ue.T3522 == nil && ue.T3565 == nil
+			})
+		}
 	}
 }

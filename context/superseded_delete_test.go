@@ -8,6 +8,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/omec-project/util/mongoapi"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // A release of a context that the pool no longer holds must leave the stored context: it is
@@ -88,6 +91,40 @@ func TestAContextPooledWhileADeleteIsQueuedKeepsTheStoredContext(t *testing.T) {
 	}
 }
 
+// replacingDB runs replace while a delete is in flight: after the pool was read for it, and before
+// it lands.
+type replacingDB struct {
+	*orderDB
+	replace func()
+}
+
+func (f *replacingDB) RestfulAPIDeleteOne(coll string, filter bson.M) error {
+	f.replace()
+	return f.orderDB.RestfulAPIDeleteOne(coll, filter)
+}
+
+// A context pooled after the pool was read for a delete keeps its document without a lock across
+// the two: its store waits on the queue the delete is running from, and lands behind it.
+func TestAContextPooledWhileADeleteRunsIsStoredBehindIt(t *testing.T) {
+	const supi = "imsi-208930100009953"
+	self := AMF_Self()
+	fake := newOrderDB()
+	withWriter(t, 1, 4, fake)
+	released, current := storableUe(supi), storableUe(supi)
+	mongoapi.CommonDBClient = &replacingDB{orderDB: fake, replace: func() {
+		self.AddAmfUeToUePool(current, supi)
+		StoreContextInDB(current)
+	}}
+	t.Cleanup(func() { self.UePool.Delete(supi) })
+
+	DeleteContextFromDB(released)
+
+	got := fake.awaitLanded(t, 2)
+	if want := []string{"delete " + supi, "store " + supi}; !slices.Equal(got, want) {
+		t.Errorf("landed %v, want %v: the current context's document must be the last write", got, want)
+	}
+}
+
 func TestRunOnEventChannel(t *testing.T) {
 	newUe := func(t *testing.T) *AmfUe {
 		ue := storableUe("")
@@ -134,6 +171,34 @@ func TestRunOnEventChannel(t *testing.T) {
 			t.Error("reported that fn ran while the channel was busy")
 		}
 		close(busy)
+		ue.Remove()
+	})
+
+	t.Run("a full queue delays fn past ctx and does not lose it", func(t *testing.T) {
+		ue := newUe(t)
+		busy := make(chan struct{})
+		ue.RunSerialized(func() { <-busy })
+		for range cap(ue.EventChannel.Message) + 1 { // the queue, and one waiting for room in it
+			go ue.RunSerialized(func() {})
+		}
+		for deadline := time.Now().Add(5 * time.Second); len(ue.EventChannel.Message) < cap(ue.EventChannel.Message); {
+			if time.Now().After(deadline) {
+				t.Fatal("the queue never filled up")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		ctx, cancel := ctxt.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		ran := make(chan struct{})
+		if ue.RunOnEventChannel(ctx, func() { close(ran) }) {
+			t.Error("reported that fn ran while the channel was busy")
+		}
+		close(busy)
+		select {
+		case <-ran:
+		case <-time.After(5 * time.Second):
+			t.Error("fn never ran once the channel was free")
+		}
 		ue.Remove()
 	})
 }

@@ -5641,13 +5641,25 @@ func recoverPendingMessageAfterStaleUeNgapID(
 		return
 	}
 
-	pending := amfUe.N1N2Message
-	if pending == nil {
+	// On the UE's event channel, where its messages take the pending message and stop T3513. An
+	// ERROR INDICATION is not dispatched there: FetchRanUeContext looks up no UE for it.
+	anType := ran.AccessType()
+	amfUe.RunSerialized(func() { pageForPendingMessage(amfUe, anType) })
+}
+
+// pageForPendingMessage pages amfUe for the message it still holds, if any, once the connection
+// that message was sent on turned out to be stale. It must be called on the UE's event channel.
+func pageForPendingMessage(amfUe *context.AmfUe, anType models.AccessType) {
+	if amfUe.N1N2Message == nil {
 		amfUe.GmmLog.Infoln("released a stale UE context the gNB no longer knows; nothing was pending for it")
 		return
 	}
 
-	anType := ran.AccessType()
+	if amfUe.HasLiveRanConnection(anType) {
+		amfUe.GmmLog.Infoln("released a stale UE context; the UE has connected again, so it is not paged")
+		return
+	}
+
 	if onGoing := amfUe.GetOnGoing(anType); onGoing.Procedure == context.OnGoingProcedurePaging {
 		amfUe.GmmLog.Infoln("released a stale UE context; a paging procedure is already running for it")
 		return
