@@ -1064,7 +1064,9 @@ func HandleInitialRegistration(ctx ctxt.Context, ue *context.AmfUe, anType model
 
 	assignLadnInfoForRegistration(ue, registrationRequest, anType)
 
-	amfSelf.AddAmfUeToUePool(ue, ue.GetSupi())
+	if replaced := amfSelf.AddAmfUeToUePool(ue, ue.GetSupi()); replaced != nil {
+		abortReplacedDeregistration(ctx, replaced, anType)
+	}
 	ue.T3502Value = amfSelf.T3502Value
 	if anType == models.ACCESSTYPE__3_GPP_ACCESS {
 		ue.T3512Value = amfSelf.T3512Value
@@ -1087,6 +1089,73 @@ func HandleInitialRegistration(ctx ctxt.Context, ue *context.AmfUe, anType model
 		ue.RegistrationAcceptForNon3GPPAccess = registrationAccept
 	}
 	return nil
+}
+
+// replacedDeregistrationWait bounds how long an initial registration waits for the context it
+// replaced. It is below T3510 (15 s, TS 24.501 clause 10.2), on which the UE gives the
+// registration up, so that an SMF that does not answer for the old PDU sessions does not fail it.
+const replacedDeregistrationWait = 10 * time.Second
+
+// abortReplacedDeregistration aborts the network-initiated deregistration over anType that
+// replaced, the context an initial registration has just replaced in the pool, may have under way,
+// and removes that context. TS 24.501 clause 5.5.2.3.5 case d): the network aborts the
+// de-registration procedure, and progresses the registration once the PDU sessions of the access
+// have been deleted. A deregistration of the other access only is left to progress, as its NOTE 1
+// has it.
+//
+// Left alone, the deregistration would end on T3522, and publish the removal of a subscriber that
+// is registered. No removal is published here: it names the UE by SUPI, which the new context has.
+//
+// It runs on the replaced context's event channel, where NetworkInitiatedDeregistrationProcedure
+// also runs, so one that is still releasing PDU sessions there finishes first. If that takes longer
+// than the wait, the registration goes on and the abort follows when its turn comes.
+func abortReplacedDeregistration(ctx ctxt.Context, replaced *context.AmfUe, anType models.AccessType) {
+	waitCtx, cancel := ctxt.WithTimeout(ctx, replacedDeregistrationWait)
+	defer cancel()
+
+	replaced.RunOnEventChannel(waitCtx, func() {
+		// Only SendDeregistrationRequest sets the target access type: a deregistration the UE
+		// asked for has none.
+		target := replaced.DeregistrationTargetAccessType
+		if !replaced.State[anType].Is(context.DeregistrationInitiated) ||
+			(target != util.AnTypeToNas(anType) && target != nasMessage.AccessTypeBoth) {
+			return
+		}
+		replaced.GmmLog.Infof("aborting the deregistration for accessType[%v]: the UE has registered again", anType)
+
+		if replaced.T3522 != nil {
+			replaced.T3522.Stop()
+			replaced.T3522 = nil // clear the timer
+		}
+
+		// Those the deregistration could not release: a release that succeeds takes the SM
+		// context off the list.
+		replaced.SmContextList.Range(func(_, value any) bool {
+			smContext := value.(*context.SmContext)
+			if smContext.AccessType() != anType {
+				return true
+			}
+			problemDetails, err := consumer.SendReleaseSmContextRequest(replaced, smContext, nil, "", nil)
+			if problemDetails != nil {
+				replaced.GmmLog.Errorf("Release SmContext Failed Problem[%+v]", problemDetails)
+			} else if err != nil {
+				replaced.GmmLog.Errorf("Release SmContext Error[%v]", err)
+			}
+			return true
+		})
+
+		// Lawful Interception IRI-POI: the old registration ends here, as it would have on
+		// T3522, and is reported as it is there (SendDeregistrationRequest).
+		reportDeregistration(replaced, true, lawfulintercept.DeregistrationScope(target), nil)
+		replaced.DeregistrationTargetAccessType = 0
+		SetDeregisteredState(replaced, target)
+		reportIdentifierDeassociation(replaced, nil)
+		replaced.Remove()
+	})
+
+	if waitCtx.Err() != nil {
+		replaced.GmmLog.Warnln("not waiting any longer for the replaced context's deregistration to be aborted")
+	}
 }
 
 func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context.AmfUe, anType models.AccessType) error {

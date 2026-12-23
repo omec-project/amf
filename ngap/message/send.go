@@ -759,6 +759,10 @@ func SendDownlinkRanStatusTransfer(ue *context.RanUe, container ngapType.RANStat
 // is associated with non-3GPP access, the AMF sends a Paging message with associated access "non-3GPP" to
 // NG-RAN node(s) via 3GPP access.
 // more paging policy with 3gpp/non-3gpp access is described in TS 23.501 5.6.8
+//
+// It must be called on the UE's event channel. T3513, which it starts, is stopped and cleared there,
+// and its last expiry is handled there, so not before this has recorded the timer, however short it
+// is.
 func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 	// var pagingPriority *ngapType.PagingPriority
 	if ue == nil {
@@ -790,7 +794,8 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 
 	if context.AMF_Self().T3513Cfg.Enable {
 		cfg := context.AMF_Self().T3513Cfg
-		ue.T3513 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
+		var t3513 *context.Timer
+		t3513 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
 			ue.GmmLog.Warnf("T3513 expires, retransmit Paging (retry: %d)", expireTimes)
 			context.AMF_Self().AmfRanPool.Range(func(key, value any) bool {
 				ran := value.(*context.AmfRan)
@@ -804,11 +809,21 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 			})
 		}, func() {
 			ue.GmmLog.Warnf("T3513 expires %d times, abort paging procedure", cfg.MaxRetryTimes)
-			ue.T3513 = nil // clear the timer
-			if ue.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
-				callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
-			}
+			// Serialized with the UE's messages, which stop and clear T3513, and only while T3513 is
+			// still this timer: one queued ahead of this may have answered the paging, or started
+			// another, whose message must not be reported as failed.
+			ue.RunSerialized(func() {
+				if ue.T3513 != t3513 {
+					ue.GmmLog.Infoln("T3513 abort is stale (the timer was stopped or replaced); nothing to do")
+					return
+				}
+				ue.T3513 = nil // clear the timer
+				if ue.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
+					callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
+				}
+			})
 		})
+		ue.T3513 = t3513
 	}
 }
 

@@ -113,7 +113,9 @@ func TestARegisteredUeIsFoundAfterItsOldContextIsDeregistered(t *testing.T) {
 		t.Fatal("the notification did not restore the old context and start deregistering it")
 	}
 
-	self.AddAmfUeToUePool(current, supi) // as HandleInitialRegistration does
+	// As HandleInitialRegistration does, but without its abort of the old deregistration
+	// (abortReplacedDeregistration), so that T3522 is what ends it.
+	self.AddAmfUeToUePool(current, supi)
 
 	// The old context's goroutine runs the removal and ends after it, and accepts no message then.
 	deadline := time.Now().Add(5 * time.Second)

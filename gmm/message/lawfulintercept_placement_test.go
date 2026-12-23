@@ -82,9 +82,9 @@ func firstIndex(names []string, want string) int {
 // removes the UE reports the deregistration, as the network's, and the end of its identifier
 // binding.
 //
-// Structural, including the direction: the abort runs on the timer's goroutine, which clears
-// amfUe.T3522 unordered with the write that started the timer, so a test driving the real timer
-// is itself a data race.
+// Structural, including the direction: it covers every branch of the abort without running a timer
+// out for each. That the expiry clears amfUe.T3522 on the UE's event channel is
+// TestALastExpiryClearsTheTimerOnTheEventChannel's.
 func TestEveryT3522AbortReportsTheDeregistration(t *testing.T) {
 	calls := callsIn(t, "SendDeregistrationRequest")
 
