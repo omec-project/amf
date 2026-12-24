@@ -4,10 +4,16 @@
 package ngap
 
 import (
+	ctxt "context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/logger"
+	ngaputil "github.com/omec-project/amf/ngap/util"
 	"github.com/omec-project/ngap/v2/ngapType"
 	"github.com/omec-project/openapi/v2/models"
 )
@@ -78,6 +84,20 @@ func awaitRecovery(t *testing.T, amfUe *context.AmfUe) {
 	}
 }
 
+// awaitNotification waits for the sender's answer to a failure notification for ue, if one is on its way.
+func awaitNotification(t *testing.T, ue *context.AmfUe) {
+	t.Helper()
+	ue.SetEventChannel(t.Context())
+	for waiting := true; waiting; {
+		if !ue.RunOnEventChannel(t.Context(), func() { waiting = ue.N1N2Message != nil && ue.N1N2Message.Notifying }) {
+			t.Fatal("the UE's event channel has stopped")
+		}
+		if waiting {
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
 // The defect: the AMF chose N2 over paging because the UE looked connected, the write
 // succeeded, and it answered N1N2_TRANSFER_INITIATED -- so nothing upstream retries. This
 // indication is the only notice it gets that the message went nowhere.
@@ -109,6 +129,54 @@ func TestErrorIndicationForAStaleUeIdReleasesTheContextAndPages(t *testing.T) {
 	// The pending message must survive: it is what the paging exists to deliver.
 	if amfUe.N1N2Message == nil {
 		t.Error("the pending message was discarded, so the page has nothing to deliver")
+	}
+}
+
+// A message that cannot be paged for is dropped only once its sender has been told, and one that is
+// pending only to tell its sender of a failure is not paged for.
+func TestFailedPageForPendingMessageIsNotified(t *testing.T) {
+	const anType = models.ACCESSTYPE__3_GPP_ACCESS
+	for name, tc := range map[string]struct {
+		answer            int
+		failureCause      models.N1N2MessageTransferCause
+		wantNotifications int32
+		wantKept          bool
+	}{
+		"sender told":              {answer: http.StatusNoContent, wantNotifications: 1},
+		"sender not told":          {answer: http.StatusInternalServerError, wantNotifications: 1, wantKept: true},
+		"nothing left to page for": {failureCause: models.N1N2MESSAGETRANSFERCAUSE_FAILURE_CAUSE_UNSPECIFIED, wantKept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var notifications atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				notifications.Add(1)
+				w.WriteHeader(tc.answer)
+			}))
+			defer server.Close()
+
+			amfUe := context.AMF_Self().NewAmfUe("")
+			t.Cleanup(amfUe.Remove)
+			amfUe.N1N2Message = pendingMessage()
+			amfUe.N1N2Message.FailureCause = tc.failureCause
+			data := models.NewN1N2MessageTransferReqData()
+			data.SetN1n2FailureTxfNotifURI(server.URL)
+			amfUe.N1N2Message.Request.SetJsonData(*data)
+
+			// Without a 5G-GUTI, no Paging can be built.
+			amfUe.Guti = ""
+			pageForPendingMessage(amfUe, anType)
+			awaitNotification(t, amfUe)
+
+			if got := notifications.Load(); got != tc.wantNotifications {
+				t.Errorf("%d notifications sent, want %d", got, tc.wantNotifications)
+			}
+			if kept := amfUe.N1N2Message != nil; kept != tc.wantKept {
+				t.Errorf("message kept %t, want %t", kept, tc.wantKept)
+			}
+			if got := amfUe.GetOnGoing(anType).Procedure; got == context.OnGoingProcedurePaging {
+				t.Error("the UE is left with a paging procedure that never started")
+			}
+		})
 	}
 }
 
@@ -257,5 +325,125 @@ func TestErrorIndicationRecoveryWaitsForTheUesMessages(t *testing.T) {
 
 	if got := amfUe.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure; got == context.OnGoingProcedurePaging {
 		t.Error("the UE was paged for a message already delivered")
+	}
+}
+
+// A setup is no longer pending once it is sent, but the gNB may answer that it does not know the UE.
+// The setup is pending again then, and the UE is paged for it; a message queued since goes first. If
+// the UE has connected again it is not paged, and the sender is told.
+func TestErrorIndicationRestoresTheSentSetup(t *testing.T) {
+	const anType = models.ACCESSTYPE__3_GPP_ACCESS
+	newer := pendingMessage()
+	for name, tc := range map[string]struct {
+		queued     *context.N1N2Message
+		reconnects bool
+		wantTold   int32
+	}{
+		"nothing queued since": {},
+		"another queued since": {queued: newer},
+		"UE connected again":   {reconnects: true, wantTold: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var told atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				told.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+
+			ran, ranUe, amfUe := ranWithPagedUe(t, 41)
+			t.Cleanup(amfUe.Remove)
+			t.Cleanup(func() { stopPagingTimer(amfUe) })
+			sent := amfUe.N1N2Message
+			data := models.NewN1N2MessageTransferReqData()
+			data.SetN1n2FailureTxfNotifURI(server.URL)
+			sent.Request.SetJsonData(*data)
+			amfUe.N1N2Message, ranUe.SentPendingSetup = tc.queued, sent
+
+			ran.Conn = &ngaputil.TestConn{}
+			gate := make(chan struct{})
+			if tc.reconnects {
+				again, err := ran.NewRanUe(42)
+				if err != nil {
+					t.Fatalf("create RanUe: %v", err)
+				}
+				again.Log = logger.NgapLog
+				// Queued ahead of the recovery, as the UE's message on the new connection would be.
+				amfUe.RunSerialized(func() {
+					<-gate
+					amfUe.AttachRanUe(again)
+				})
+			}
+			recoverPendingMessageAfterStaleUeNgapID(ran, amfUeNgapIDIe(ranUe.AmfUeNgapId), nil, staleUeErrorIndication())
+			close(gate)
+			awaitRecovery(t, amfUe)
+			awaitNotification(t, amfUe)
+
+			want := sent
+			if tc.queued != nil {
+				want = tc.queued
+			}
+			if tc.reconnects {
+				want = nil
+			}
+			if amfUe.N1N2Message != want {
+				t.Errorf("pending message %p, want %p", amfUe.N1N2Message, want)
+			}
+			paging := amfUe.GetOnGoing(anType).Procedure == context.OnGoingProcedurePaging
+			if paging == tc.reconnects {
+				t.Errorf("paged %t, want %t", paging, !tc.reconnects)
+			}
+			if got := told.Load(); got != tc.wantTold {
+				t.Errorf("%d notifications sent, want %d", got, tc.wantTold)
+			}
+			if ranUe.SentPendingSetup != nil {
+				t.Error("the sent setup is still held by the released connection")
+			}
+		})
+	}
+}
+
+// The gNB's answer to a setup shows that it knows the UE, so the setup sent is not needed any more.
+func TestSetupAnswerForgetsTheSentSetup(t *testing.T) {
+	initialResponse := func(ranUe *context.RanUe) *ngapType.NGAPPDU {
+		return &ngapType.NGAPPDU{
+			Present: ngapType.NGAPPDUPresentSuccessfulOutcome,
+			SuccessfulOutcome: &ngapType.SuccessfulOutcome{
+				Value: ngapType.SuccessfulOutcomeValue{
+					Present: ngapType.SuccessfulOutcomePresentInitialContextSetup,
+					InitialContextSetup: &ngapType.InitialContextSetupResponse{
+						ProtocolIEs: ngapType.ProtocolIEContainerInitialContextSetupResponseIEs{
+							List: []ngapType.InitialContextSetupResponseIEs{{
+								Id: ngapType.ProtocolIEID{Value: ngapType.ProtocolIEIDRANUENGAPID},
+								Value: ngapType.InitialContextSetupResponseIEsValue{
+									RANUENGAPID: &ngapType.RANUENGAPID{Value: ranUe.RanUeNgapId},
+								},
+							}},
+						},
+					},
+				},
+			},
+		}
+	}
+	for name, answer := range map[string]func(*context.AmfRan, *context.RanUe){
+		"Initial Context Setup Response": func(ran *context.AmfRan, ranUe *context.RanUe) {
+			HandleInitialContextSetupResponse(ctxt.Background(), ran, initialResponse(ranUe))
+		},
+		"Initial Context Setup Failure": func(ran *context.AmfRan, ranUe *context.RanUe) {
+			HandleInitialContextSetupFailure(ctxt.Background(), ran, initialContextSetupFailure(ranUe))
+		},
+		"PDU Session Resource Setup Response": func(ran *context.AmfRan, ranUe *context.RanUe) {
+			HandlePDUSessionResourceSetupResponse(ctxt.Background(), ran, setupResponseNaming(ranUe))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran, ranUe, amfUe := ranWithPagedUe(t, 43)
+			t.Cleanup(amfUe.Remove)
+			ranUe.SentPendingSetup, amfUe.N1N2Message = amfUe.N1N2Message, nil
+			answer(ran, ranUe)
+			if ranUe.SentPendingSetup != nil {
+				t.Error("the sent setup is still held after the gNB's answer")
+			}
+		})
 	}
 }

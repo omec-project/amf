@@ -133,7 +133,7 @@ func TestAnInitialRegistrationAbortsTheDeregistrationItReplaces(t *testing.T) {
 			accepted := false
 			sendRegistrationAcceptForRegistration = func(
 				*context.AmfUe, models.AccessType, *[16]bool, *[16]bool, []uint8, []uint8,
-				*ngapType.PDUSessionResourceSetupListCxtReq,
+				*ngapType.PDUSessionResourceSetupListCxtReq, func() bool,
 			) {
 				accepted = true
 				if got := old.IsRemoved(); got != c.wantAborted {

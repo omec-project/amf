@@ -116,39 +116,53 @@ func SendToRanWithin(ran *context.AmfRan, packet []byte, queueTimeout time.Durat
 	return true
 }
 
-func SendToRanUe(ue *context.RanUe, packet []byte) {
+// RetryQueueTimeout bounds how long a message that is sent again if this send fails waits for room in
+// the SCTP load balancer's queue: a retransmission of the Registration Accept, and a pending N1 message.
+// Both run on the UE's event channel, which handles the UE's next message only once they return. A
+// variable, so that tests can shorten it.
+var RetryQueueTimeout = time.Second
+
+// SendToRanUe sends packet to the RAN of ue, and reports whether it did, as SendToRan does.
+func SendToRanUe(ue *context.RanUe, packet []byte) bool {
+	return sendToRanUeWithin(ue, packet, 0)
+}
+
+// sendToRanUeWithin is SendToRanUe with SendToRanWithin's queueTimeout.
+func sendToRanUeWithin(ue *context.RanUe, packet []byte, queueTimeout time.Duration) bool {
 	var ran *context.AmfRan
 
 	if ue == nil {
 		logger.NgapLog.Errorln("RanUe is nil")
-		return
+		return false
 	}
 
 	if ran = ue.Ran; ran == nil {
 		logger.NgapLog.Errorln("Ran is nil")
-		return
+		return false
 	}
 
 	if ue.AmfUe == nil {
 		ue.Log.Warnln("AmfUe is nil")
 	}
 
-	SendToRan(ran, packet)
+	return SendToRanWithin(ran, packet, queueTimeout)
 }
 
-func NasSendToRan(ue *context.AmfUe, accessType models.AccessType, packet []byte) {
+// NasSendToRan sends packet to the RAN of the UE's accessType, and reports whether it did, as SendToRan
+// does.
+func NasSendToRan(ue *context.AmfUe, accessType models.AccessType, packet []byte) bool {
 	if ue == nil {
 		logger.NgapLog.Errorln("AmfUe is nil")
-		return
+		return false
 	}
 
 	ranUe := ue.GetRanUe(accessType)
 	if ranUe == nil {
 		logger.NgapLog.Errorln("RanUe is nil")
-		return
+		return false
 	}
 
-	SendToRanUe(ranUe, packet)
+	return SendToRanUe(ranUe, packet)
 }
 
 func SendNGSetupResponse(ran *context.AmfRan) {
@@ -197,12 +211,20 @@ func SendNGResetAcknowledge(ran *context.AmfRan, partOfNGInterface *ngapType.UEA
 	SendToRan(ran, pkt)
 }
 
+// SendDownlinkNasTransport reports whether it sent the message, as SendToRan does.
 func SendDownlinkNasTransport(ue *context.RanUe, nasPdu []byte,
 	mobilityRestrictionList *ngapType.MobilityRestrictionList,
-) {
+) bool {
+	return SendDownlinkNasTransportWithin(ue, nasPdu, mobilityRestrictionList, 0)
+}
+
+// SendDownlinkNasTransportWithin is SendDownlinkNasTransport with SendToRanWithin's queueTimeout.
+func SendDownlinkNasTransportWithin(ue *context.RanUe, nasPdu []byte,
+	mobilityRestrictionList *ngapType.MobilityRestrictionList, queueTimeout time.Duration,
+) bool {
 	if ue == nil {
 		logger.NgapLog.Errorln("RanUe is nil")
-		return
+		return false
 	}
 
 	ue.Log.Infoln("send Downlink Nas Transport")
@@ -214,9 +236,9 @@ func SendDownlinkNasTransport(ue *context.RanUe, nasPdu []byte,
 	pkt, err := BuildDownlinkNasTransport(ue, nasPdu, mobilityRestrictionList)
 	if err != nil {
 		ue.Log.Errorf("build DownlinkNasTransport failed: %s", err.Error())
-		return
+		return false
 	}
-	SendToRanUe(ue, pkt)
+	return sendToRanUeWithin(ue, pkt, queueTimeout)
 }
 
 func SendPDUSessionResourceReleaseCommand(ue *context.RanUe, nasPdu []byte,
@@ -344,27 +366,28 @@ func SendHandoverCancelAcknowledge(ue *context.RanUe, criticalityDiagnostics *ng
 
 // nasPDU: from nas layer
 // pduSessionResourceSetupRequestList: provided by AMF, and transfer data is from SMF
+// It reports whether it sent the message, as SendToRan does.
 func SendPDUSessionResourceSetupRequest(ue *context.RanUe, nasPdu []byte,
 	pduSessionResourceSetupRequestList ngapType.PDUSessionResourceSetupListSUReq,
-) {
+) bool {
 	if ue == nil {
 		logger.NgapLog.Errorln("RanUe is nil")
-		return
+		return false
 	}
 
 	ue.Log.Infoln("send PDU Session Resource Setup Request")
 
 	if len(pduSessionResourceSetupRequestList.List) > context.MaxNumOfPDUSessions {
 		ue.Log.Errorln("Pdu List out of range")
-		return
+		return false
 	}
 
 	pkt, err := BuildPDUSessionResourceSetupRequest(ue, nasPdu, pduSessionResourceSetupRequestList)
 	if err != nil {
 		ue.Log.Errorf("build PDUSessionResourceSetupRequest failed: %s", err.Error())
-		return
+		return false
 	}
-	SendToRanUe(ue, pkt)
+	return SendToRanUe(ue, pkt)
 }
 
 // pduSessionResourceModifyConfirmList: provided by AMF, and transfer data is return from SMF
@@ -425,6 +448,7 @@ func SendPDUSessionResourceModifyRequest(ue *context.RanUe,
 	SendToRanUe(ue, pkt)
 }
 
+// SendInitialContextSetupRequest reports whether it sent the message, as SendToRan does.
 func SendInitialContextSetupRequest(
 	amfUe *context.AmfUe,
 	anType models.AccessType,
@@ -433,16 +457,32 @@ func SendInitialContextSetupRequest(
 	rrcInactiveTransitionReportRequest *ngapType.RRCInactiveTransitionReportRequest,
 	coreNetworkAssistanceInfo *ngapType.CoreNetworkAssistanceInformationForInactive,
 	emergencyFallbackIndicator *ngapType.EmergencyFallbackIndicator,
-) {
+) bool {
+	return SendInitialContextSetupRequestWithin(amfUe, anType, nasPdu, pduSessionResourceSetupRequestList,
+		rrcInactiveTransitionReportRequest, coreNetworkAssistanceInfo, emergencyFallbackIndicator, 0)
+}
+
+// SendInitialContextSetupRequestWithin is SendInitialContextSetupRequest with SendToRanWithin's
+// queueTimeout.
+func SendInitialContextSetupRequestWithin(
+	amfUe *context.AmfUe,
+	anType models.AccessType,
+	nasPdu []byte,
+	pduSessionResourceSetupRequestList *ngapType.PDUSessionResourceSetupListCxtReq,
+	rrcInactiveTransitionReportRequest *ngapType.RRCInactiveTransitionReportRequest,
+	coreNetworkAssistanceInfo *ngapType.CoreNetworkAssistanceInformationForInactive,
+	emergencyFallbackIndicator *ngapType.EmergencyFallbackIndicator,
+	queueTimeout time.Duration,
+) bool {
 	if amfUe == nil {
 		logger.NgapLog.Errorln("AmfUe is nil")
-		return
+		return false
 	}
 
 	ranUe := amfUe.GetRanUe(anType)
 	if ranUe == nil {
 		logger.NgapLog.Errorln("send Initial Context Setup Request: RanUe is nil")
-		return
+		return false
 	}
 
 	ranUe.Log.Infoln("send Initial Context Setup Request")
@@ -450,7 +490,7 @@ func SendInitialContextSetupRequest(
 	if pduSessionResourceSetupRequestList != nil {
 		if len(pduSessionResourceSetupRequestList.List) > context.MaxNumOfPDUSessions {
 			ranUe.Log.Errorln("Pdu List out of range")
-			return
+			return false
 		}
 	}
 
@@ -458,10 +498,13 @@ func SendInitialContextSetupRequest(
 		rrcInactiveTransitionReportRequest, coreNetworkAssistanceInfo, emergencyFallbackIndicator)
 	if err != nil {
 		ranUe.Log.Errorf("build InitialContextSetupRequest failed: %s", err.Error())
-		return
+		return false
 	}
 	ranUe.SentInitialContextSetupRequest = true
-	NasSendToRan(amfUe, anType, pkt)
+	// The RAN has yet to answer this request, whatever it answered to an earlier one on this
+	// connection.
+	ranUe.RecvdInitialContextSetupResponse = false
+	return sendToRanUeWithin(ranUe, pkt, queueTimeout)
 }
 
 // pduSessionResourceHandoverList: provided by amf and transfer is return from smf
