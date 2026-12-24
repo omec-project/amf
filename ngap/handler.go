@@ -26,6 +26,7 @@ import (
 	"github.com/omec-project/amf/nas"
 	ngap_message "github.com/omec-project/amf/ngap/message"
 	"github.com/omec-project/amf/ngapconv"
+	"github.com/omec-project/amf/producer/callback"
 	"github.com/omec-project/amf/protos/sdcoreAmfServer"
 	"github.com/omec-project/amf/util"
 	"github.com/omec-project/nas/v2/nasMessage"
@@ -1955,6 +1956,7 @@ func HandlePDUSessionResourceSetupResponse(ctx ctxt.Context, ran *context.AmfRan
 			ranUe.Log.Errorln("amfUe is nil")
 			return
 		}
+		ranUe.SentPendingSetup = nil // the gNB knows the UE
 
 		if pDUSessionResourceSetupResponseList != nil {
 			ranUe.Log.Debugln("Send PDUSessionResourceSetupResponseTransfer to SMF")
@@ -2618,6 +2620,7 @@ func HandleInitialContextSetupResponse(ctx ctxt.Context, ran *context.AmfRan, me
 		ran.Log.Errorln("amfUe is nil")
 		return
 	}
+	ranUe.SentPendingSetup = nil // the gNB knows the UE
 
 	ran.Log.Debugf("RanUeNgapID[%d] AmfUeNgapID[%d]", ranUe.RanUeNgapId, ranUe.AmfUeNgapId)
 
@@ -2778,6 +2781,7 @@ func HandleInitialContextSetupFailure(ctx ctxt.Context, ran *context.AmfRan, mes
 		ran.Log.Errorln("amfUe is nil")
 		return
 	}
+	ranUe.SentPendingSetup = nil // the gNB knows the UE
 
 	// T3550 is one per UE; only this access's means a registration on this access waits.
 	if amfUe.T3550 != nil && amfUe.T3550AccessType == ran.AccessType() {
@@ -5644,13 +5648,34 @@ func recoverPendingMessageAfterStaleUeNgapID(
 	// On the UE's event channel, where its messages take the pending message and stop T3513. An
 	// ERROR INDICATION is not dispatched there: FetchRanUeContext looks up no UE for it.
 	anType := ran.AccessType()
-	amfUe.RunSerialized(func() { pageForPendingMessage(amfUe, anType) })
+	amfUe.RunSerialized(func() {
+		restoreSentSetup(amfUe, ranUe, anType)
+		pageForPendingMessage(amfUe, anType)
+	})
+}
+
+// restoreSentSetup makes the setup that was sent on ranUe, a connection the gNB does not know, and
+// that the gNB has not answered, pending again for amfUe, unless another message is. If the UE has
+// connected again nothing pages it, and its session may have been set up since, so the sender is told
+// instead. It must be called on the UE's event channel.
+func restoreSentSetup(amfUe *context.AmfUe, ranUe *context.RanUe, anType models.AccessType) {
+	sent := ranUe.SentPendingSetup
+	ranUe.SentPendingSetup = nil
+	if sent == nil || amfUe.N1N2Message != nil {
+		return
+	}
+	amfUe.N1N2Message = sent
+	if amfUe.HasLiveRanConnection(anType) &&
+		callback.SendN1N2TransferFailureNotification(amfUe, models.N1N2MESSAGETRANSFERCAUSE_FAILURE_CAUSE_UNSPECIFIED) {
+		amfUe.N1N2Message = nil
+	}
 }
 
 // pageForPendingMessage pages amfUe for the message it still holds, if any, once the connection
 // that message was sent on turned out to be stale. It must be called on the UE's event channel.
 func pageForPendingMessage(amfUe *context.AmfUe, anType models.AccessType) {
-	if amfUe.N1N2Message == nil {
+	// A message with a FailureCause is not to be delivered to the UE any more.
+	if amfUe.N1N2Message == nil || amfUe.N1N2Message.FailureCause != "" {
 		amfUe.GmmLog.Infoln("released a stale UE context the gNB no longer knows; nothing was pending for it")
 		return
 	}
@@ -5674,7 +5699,10 @@ func pageForPendingMessage(amfUe *context.AmfUe, anType models.AccessType) {
 		amfUe.GmmLog.Errorf("build paging after a stale UE-NGAP-ID failed: %v", err)
 		// Paging was never sent, so no T3513 will fire to clear the transient state set
 		// above; reset it so the UE is not left in an OnGoingProcedurePaging conflict.
-		amfUe.N1N2Message = nil
+		// The message is kept until its sender has been told, as when T3513 runs out.
+		if callback.SendN1N2TransferFailureNotification(amfUe, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING) {
+			amfUe.N1N2Message = nil
+		}
 		amfUe.SetOnGoing(anType, &context.OnGoingProcedureWithPrio{
 			Procedure: context.OnGoingProcedureNothing,
 		})

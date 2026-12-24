@@ -134,3 +134,28 @@ func TestN1N2MessageTransferStatusDoesNotPanic(t *testing.T) {
 		t.Fatalf("cause = %q, want the stored one", *cause)
 	}
 }
+
+// A transfer that is held only to tell its sender of its failure is reported as failed, not as still
+// being attempted.
+func TestN1N2MessageTransferStatusReportsFailure(t *testing.T) {
+	self := context.AMF_Self()
+	ue := self.NewAmfUe("imsi-208930100007495")
+	t.Cleanup(ue.Remove)
+	const reqUri = "/namf-comm/v1/ue-contexts/imsi-208930100007495/n1-n2-messages/1"
+	ue.N1N2Message = &context.N1N2Message{
+		Status:      models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE,
+		ResourceUri: self.GetIPv4Uri() + reqUri,
+	}
+
+	for _, failure := range []models.N1N2MessageTransferCause{"", models.N1N2MESSAGETRANSFERCAUSE_FAILURE_CAUSE_UNSPECIFIED} {
+		ue.N1N2Message.FailureCause = failure
+		want := failure
+		if failure == "" {
+			want = models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE
+		}
+		got, problem := N1N2MessageTransferStatusProcedure("imsi-208930100007495", reqUri)
+		if problem != nil || got != want {
+			t.Errorf("failure cause %q: status %q, problem %v; want %q", failure, got, problem, want)
+		}
+	}
+}

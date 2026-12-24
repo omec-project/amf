@@ -48,27 +48,49 @@ func cleanupTempBinaryFile(tmpFile *os.File) {
 	}
 }
 
-func SendN1N2TransferFailureNotification(ue *amf_context.AmfUe, cause models.N1N2MessageTransferCause) {
+// SendN1N2TransferFailureNotification tells the sender of the UE's pending message that it could not
+// be delivered (TS 29.518 clause 5.2.2.3.2). It must be called on the UE's event channel, and does not
+// wait there for the sender's answer. It reports true if there is no one to tell. Otherwise the message
+// is kept only to tell its sender, with the cause to give as its FailureCause: it is dropped once the
+// sender has accepted the notification. If the sender does not, it may have been told after all, so
+// the message is not to be delivered any more, and a later call sends the notification again.
+func SendN1N2TransferFailureNotification(ue *amf_context.AmfUe, cause models.N1N2MessageTransferCause) bool {
 	if ue.N1N2Message == nil {
 		logger.CallbackLog.Warnln("N1N2 Message Transfer Failure Notification not sent")
-		return
+		return true
 	}
 	n1n2Message := ue.N1N2Message
 	requestData, _ := n1n2Message.Request.GetJsonDataOk()
 	uri := requestData.GetN1n2FailureTxfNotifURI()
 	if n1n2Message.Status != models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE || uri == "" {
 		logger.CallbackLog.Warnln("N1N2 Message Transfer Failure Notification not sent")
-		return
+		return true
 	}
 
-	n1N2MsgTxfrFailureNotification := models.NewN1N2MsgTxfrFailureNotification(cause, n1n2Message.ResourceUri)
-	httpResponse, err := postCallbackJSON(context.Background(), uri, *n1N2MsgTxfrFailureNotification)
-	defer closeCallbackResponseBody(httpResponse)
-	if err == nil && httpResponse != nil && httpResponse.StatusCode < 300 {
-		ue.N1N2Message = nil
-		return
+	if n1n2Message.FailureCause == "" {
+		n1n2Message.FailureCause = cause
 	}
-	logCallbackResponseError(httpResponse, err)
+	if n1n2Message.Notifying {
+		return false
+	}
+	n1n2Message.Notifying = true
+	notification := *models.NewN1N2MsgTxfrFailureNotification(n1n2Message.FailureCause, n1n2Message.ResourceUri)
+	go func() {
+		httpResponse, err := postCallbackJSON(context.Background(), uri, notification)
+		defer closeCallbackResponseBody(httpResponse)
+		accepted := err == nil && httpResponse != nil && httpResponse.StatusCode < 300
+		if !accepted {
+			logCallbackResponseError(httpResponse, err)
+		}
+		ue.RunSerialized(func() {
+			n1n2Message.Notifying = false
+			// Another message may have been queued for the UE in the meantime.
+			if accepted && ue.N1N2Message == n1n2Message {
+				ue.N1N2Message = nil
+			}
+		})
+	}()
+	return false
 }
 
 func SendN1MessageNotify(ue *amf_context.AmfUe, n1class models.N1MessageClass, n1Msg []byte,

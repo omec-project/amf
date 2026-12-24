@@ -99,8 +99,9 @@ func captureDLNASTransport(t *testing.T) *[][]byte {
 	sent := &[][]byte{}
 	sendDLNASTransport = func(_ *context.RanUe, _ models.AccessType, _ uint8, nasPdu []byte,
 		_ int32, _ uint8, _ *uint8, _ uint8,
-	) {
+	) bool {
 		*sent = append(*sent, nasPdu)
+		return true
 	}
 	t.Cleanup(func() { sendDLNASTransport = original })
 

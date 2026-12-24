@@ -20,6 +20,7 @@ import (
 
 	"github.com/omec-project/amf/consumer"
 	"github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/factory"
 	"github.com/omec-project/amf/util"
 	"github.com/omec-project/nas/v2/nasMessage"
 	"github.com/omec-project/nas/v2/nasType"
@@ -116,7 +117,32 @@ func newN1N2JSONDataWithN2InfoContainer(snssai *models.Snssai) *models.N1N2Messa
 	return jsonData
 }
 
+// withConfiguration gives the test the empty configuration that building an accept needs.
+func withConfiguration(t *testing.T) {
+	t.Helper()
+	original := factory.AmfConfig.Configuration
+	factory.AmfConfig.Configuration = &factory.Configuration{}
+	t.Cleanup(func() { factory.AmfConfig.Configuration = original })
+}
+
+// countServiceAccepts replaces the Service Accept with a counter for the duration of the test.
+func countServiceAccepts(t *testing.T) *int {
+	t.Helper()
+	original := sendServiceAcceptForServiceRequest
+	t.Cleanup(func() { sendServiceAcceptForServiceRequest = original })
+	accepts := 0
+	sendServiceAcceptForServiceRequest = func(*context.AmfUe, models.AccessType, uint8,
+		ngapType.PDUSessionResourceSetupListCxtReq, ngapType.PDUSessionResourceSetupListSUReq,
+		*[16]bool, *[16]bool, []uint8, []uint8,
+	) error {
+		accepts++
+		return nil
+	}
+	return &accepts
+}
+
 func TestHandleMobilityAndPeriodicRegistrationUpdatingSnapshotsRegistrationRequest(t *testing.T) {
+	withConfiguration(t)
 	originalSendReleaseSmContextRequest := sendReleaseSmContextRequest
 	sendReleaseSmContextRequest = func(
 		ue *context.AmfUe,
@@ -206,11 +232,8 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingSnapshotsRegistrationReque
 	}
 
 	err := HandleMobilityAndPeriodicRegistrationUpdating(ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS)
-	if err == nil {
-		t.Fatal("expected missing PDU session error")
-	}
-	if !strings.Contains(err.Error(), "pdu session id does not exist") {
-		t.Fatalf("expected missing PDU session error, got %v", err)
+	if err != nil {
+		t.Fatalf("request error %v, want none", err)
 	}
 	if ue.RegistrationRequest != nil {
 		t.Fatal("expected concurrent cleanup to clear the live registration request")
@@ -224,6 +247,7 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingSnapshotsRegistrationReque
 }
 
 func TestHandleServiceRequestSnapshotsN1N2Message(t *testing.T) {
+	accepts := countServiceAccepts(t)
 	originalSendReleaseSmContextRequest := sendReleaseSmContextRequest
 	sendReleaseSmContextRequest = func(
 		ue *context.AmfUe,
@@ -304,11 +328,11 @@ func TestHandleServiceRequestSnapshotsN1N2Message(t *testing.T) {
 	}
 
 	err := HandleServiceRequest(ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS, serviceRequest)
-	if err == nil {
-		t.Fatal("expected missing PDU session error")
+	if err != nil {
+		t.Fatalf("request error %v, want none", err)
 	}
-	if !strings.Contains(err.Error(), "service request triggered by Network error for pduSessionId does not exist") {
-		t.Fatalf("expected missing PDU session error, got %v", err)
+	if *accepts != 1 {
+		t.Errorf("%d Service Accepts sent, want 1", *accepts)
 	}
 	if ue.N1N2Message != nil {
 		t.Fatal("expected live N1N2 message to remain cleared after simulated concurrent cleanup")
@@ -462,6 +486,7 @@ func TestHandleInitialRegistrationSnapshotsRegistrationRequest(t *testing.T) {
 		reactivationResult *[16]bool,
 		errPduSessionId, errCause []uint8,
 		pduSessionResourceSetupList *ngapType.PDUSessionResourceSetupListCxtReq,
+		onSent func() bool,
 	) {
 		registrationAcceptSent = true
 	}
@@ -912,11 +937,12 @@ func TestSendNotForwarded(t *testing.T) {
 				id    int32
 			}
 
-			sendDLNASTransport = func(_ *context.RanUe, an models.AccessType, _ uint8, _ []byte, id int32, c uint8, _ *uint8, _ uint8) {
+			sendDLNASTransport = func(_ *context.RanUe, an models.AccessType, _ uint8, _ []byte, id int32, c uint8, _ *uint8, _ uint8) bool {
 				calls++
 				got.an = an
 				got.cause = c
 				got.id = id
+				return true
 			}
 
 			ue := &context.AmfUe{
@@ -1583,10 +1609,11 @@ func Test_Transport5GSMMessage(t *testing.T) {
 				cause uint8
 				an    models.AccessType
 			}
-			sendDLNASTransport = func(_ *context.RanUe, an models.AccessType, _ uint8, _ []byte, _ int32, c uint8, _ *uint8, _ uint8) {
+			sendDLNASTransport = func(_ *context.RanUe, an models.AccessType, _ uint8, _ []byte, _ int32, c uint8, _ *uint8, _ uint8) bool {
 				calls++
 				got.cause = c
 				got.an = an
+				return true
 			}
 
 			ue := &context.AmfUe{
@@ -1914,8 +1941,9 @@ func BenchmarkHandleInitialRegistration(b *testing.B) {
 
 // TestHandleMobilityAndPeriodicRegistrationUpdatingNilBinaryDataN1Message verifies that a nil
 // (outer) or inner-nil BinaryDataN1Message (**os.File where *os.File == nil) does not cause a
-// panic, and that the handler returns the expected error when the PDU session is absent.
+// panic, and that the update is accepted and the message dropped when the PDU session is absent.
 func TestHandleMobilityAndPeriodicRegistrationUpdatingNilBinaryDataN1Message(t *testing.T) {
+	withConfiguration(t)
 	tests := []struct {
 		name      string
 		n1MsgFile **os.File
@@ -1992,11 +2020,11 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingNilBinaryDataN1Message(t *
 
 			err := HandleMobilityAndPeriodicRegistrationUpdating(
 				ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS)
-			if err == nil {
-				t.Fatal("expected missing PDU session error")
+			if err != nil {
+				t.Fatalf("request error %v, want none", err)
 			}
-			if !strings.Contains(err.Error(), "pdu session id does not exist") {
-				t.Fatalf("expected \"pdu session id does not exist\", got %v", err)
+			if ue.N1N2Message != nil {
+				t.Error("the undeliverable message was kept")
 			}
 		})
 	}
@@ -2004,8 +2032,8 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingNilBinaryDataN1Message(t *
 
 // TestHandleServiceRequestNilBinaryDataN1Message verifies that a nil (outer) or inner-nil
 // BinaryDataN1Message (**os.File where *os.File == nil) does not cause a panic during
-// Mobile-Terminated service request handling, and that the handler returns the expected error
-// when the PDU session is absent.
+// Mobile-Terminated service request handling, and that the request is accepted and the message
+// dropped when the PDU session is absent.
 func TestHandleServiceRequestNilBinaryDataN1Message(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -2023,6 +2051,7 @@ func TestHandleServiceRequestNilBinaryDataN1Message(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			accepts := countServiceAccepts(t)
 			ue := &context.AmfUe{
 				GmmLog:                   zap.NewNop().Sugar(),
 				NASLog:                   zap.NewNop().Sugar(),
@@ -2072,11 +2101,14 @@ func TestHandleServiceRequestNilBinaryDataN1Message(t *testing.T) {
 
 			err := HandleServiceRequest(
 				ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS, serviceRequest)
-			if err == nil {
-				t.Fatal("expected missing PDU session error")
+			if err != nil {
+				t.Fatalf("request error %v, want none", err)
 			}
-			if !strings.Contains(err.Error(), "pduSessionId does not exist") {
-				t.Fatalf("expected \"pduSessionId does not exist\", got %v", err)
+			if *accepts != 1 {
+				t.Errorf("%d Service Accepts sent, want 1", *accepts)
+			}
+			if ue.N1N2Message != nil {
+				t.Error("the undeliverable message was kept")
 			}
 		})
 	}
@@ -2178,10 +2210,11 @@ func newMTServiceUeForNilBinaryTests(t *testing.T) *context.AmfUe {
 }
 
 // TestHandleMobilityAndPeriodicRegistrationUpdatingContainerBinaryMismatch verifies
-// that an explicit error is returned when a JSON N1/N2 container is present in the
-// N1N2MessageTransfer request but the corresponding binary part is absent, preventing
+// that the update is accepted and the message dropped when a JSON N1/N2 container is present
+// in the N1N2MessageTransfer request but the corresponding binary part is absent, preventing
 // the handler from silently branching down the wrong code path (TS 29.518 §6.1.6.2.6).
 func TestHandleMobilityAndPeriodicRegistrationUpdatingContainerBinaryMismatch(t *testing.T) {
+	withConfiguration(t)
 	snssai := models.NewSnssai(1)
 	snssai.SetSd("010203")
 	n1N2MessageTransferReqData := models.NewN1N2MessageTransferReqData()
@@ -2189,19 +2222,16 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingContainerBinaryMismatch(t 
 	n1N2MessageTransferReqData.SetN1MessageContainer(*models.NewN1MessageContainer(models.N1MESSAGECLASS_SM, *models.NewRefToBinaryData("n1")))
 
 	tests := []struct {
-		name       string
-		jsonData   *models.N1N2MessageTransferReqData
-		wantErrSub string
+		name     string
+		jsonData *models.N1N2MessageTransferReqData
 	}{
 		{
-			name:       "N1MessageContainer present but BinaryDataN1Message absent",
-			jsonData:   n1N2MessageTransferReqData,
-			wantErrSub: "N1MessageContainer present but BinaryDataN1Message is missing",
+			name:     "N1MessageContainer present but BinaryDataN1Message absent",
+			jsonData: n1N2MessageTransferReqData,
 		},
 		{
-			name:       "N2InfoContainer present but BinaryDataN2Information absent",
-			jsonData:   newN1N2JSONDataWithN2InfoContainer(snssai),
-			wantErrSub: "N2InfoContainer present but BinaryDataN2Information is missing",
+			name:     "N2InfoContainer present but BinaryDataN2Information absent",
+			jsonData: newN1N2JSONDataWithN2InfoContainer(snssai),
 		},
 	}
 
@@ -2218,20 +2248,20 @@ func TestHandleMobilityAndPeriodicRegistrationUpdatingContainerBinaryMismatch(t 
 
 			err := HandleMobilityAndPeriodicRegistrationUpdating(
 				ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS)
-			if err == nil {
-				t.Fatal("expected a validation error, got nil")
+			if err != nil {
+				t.Fatalf("request error %v, want none", err)
 			}
-			if !strings.Contains(err.Error(), tc.wantErrSub) {
-				t.Fatalf("expected error containing %q, got %q", tc.wantErrSub, err.Error())
+			if ue.N1N2Message != nil {
+				t.Error("the undeliverable message was kept")
 			}
 		})
 	}
 }
 
-// TestHandleServiceRequestContainerBinaryMismatch verifies that an explicit error is
-// returned when a JSON N1/N2 container is present in the N1N2MessageTransfer request
-// but the corresponding binary part is absent during Mobile-Terminated service request
-// handling (TS 29.518 §6.1.6.2.6).
+// TestHandleServiceRequestContainerBinaryMismatch verifies that the request is accepted and
+// the message dropped when a JSON N1/N2 container is present in the N1N2MessageTransfer
+// request but the corresponding binary part is absent during Mobile-Terminated service
+// request handling (TS 29.518 §6.1.6.2.6).
 func TestHandleServiceRequestContainerBinaryMismatch(t *testing.T) {
 	snssai := models.NewSnssai(1)
 	snssai.SetSd("010203")
@@ -2240,24 +2270,22 @@ func TestHandleServiceRequestContainerBinaryMismatch(t *testing.T) {
 	n1N2MessageTransferReqData.SetN1MessageContainer(*models.NewN1MessageContainer(models.N1MESSAGECLASS_SM, *models.NewRefToBinaryData("n1")))
 
 	tests := []struct {
-		name       string
-		jsonData   *models.N1N2MessageTransferReqData
-		wantErrSub string
+		name     string
+		jsonData *models.N1N2MessageTransferReqData
 	}{
 		{
-			name:       "N1MessageContainer present but BinaryDataN1Message absent",
-			jsonData:   n1N2MessageTransferReqData,
-			wantErrSub: "N1MessageContainer present but BinaryDataN1Message is missing",
+			name:     "N1MessageContainer present but BinaryDataN1Message absent",
+			jsonData: n1N2MessageTransferReqData,
 		},
 		{
-			name:       "N2InfoContainer present but BinaryDataN2Information absent",
-			jsonData:   newN1N2JSONDataWithN2InfoContainer(snssai),
-			wantErrSub: "N2InfoContainer present but BinaryDataN2Information is missing",
+			name:     "N2InfoContainer present but BinaryDataN2Information absent",
+			jsonData: newN1N2JSONDataWithN2InfoContainer(snssai),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			accepts := countServiceAccepts(t)
 			ue := newMTServiceUeForNilBinaryTests(t)
 			ue.N1N2Message = &context.N1N2Message{
 				Request: models.N1N2MessageTransferRequest{
@@ -2271,11 +2299,14 @@ func TestHandleServiceRequestContainerBinaryMismatch(t *testing.T) {
 
 			err := HandleServiceRequest(
 				ctxt.Background(), ue, models.ACCESSTYPE__3_GPP_ACCESS, serviceRequest)
-			if err == nil {
-				t.Fatal("expected a validation error, got nil")
+			if err != nil {
+				t.Fatalf("request error %v, want none", err)
 			}
-			if !strings.Contains(err.Error(), tc.wantErrSub) {
-				t.Fatalf("expected error containing %q, got %q", tc.wantErrSub, err.Error())
+			if *accepts != 1 {
+				t.Errorf("%d Service Accepts sent, want 1", *accepts)
+			}
+			if ue.N1N2Message != nil {
+				t.Error("the undeliverable message was kept")
 			}
 		})
 	}

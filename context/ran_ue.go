@@ -125,6 +125,11 @@ type RanUe struct {
 	/*Received Initial context setup response or not */
 	RecvdInitialContextSetupResponse bool
 
+	// SentPendingSetup is the UE's pending message whose PDU session setup was sent on this
+	// connection, until the gNB answers a setup. It is pending again if the gNB answers that it does
+	// not know the UE. Like the pending message, it is only used on the UE's event channel.
+	SentPendingSetup *N1N2Message `json:"-"`
+
 	/* logger */
 	Log *zap.SugaredLogger `json:"-"`
 

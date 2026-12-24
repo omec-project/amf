@@ -9,13 +9,30 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	amf_context "github.com/omec-project/amf/context"
 	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/models"
+	"go.uber.org/zap"
 )
+
+// awaitNotification waits for the sender's answer to a failure notification for ue, if one is on its way.
+func awaitNotification(t *testing.T, ue *amf_context.AmfUe) {
+	t.Helper()
+	ue.SetEventChannel(t.Context())
+	for waiting := true; waiting; {
+		if !ue.RunOnEventChannel(t.Context(), func() { waiting = ue.N1N2Message != nil && ue.N1N2Message.Notifying }) {
+			t.Fatal("the UE's event channel has stopped")
+		}
+		if waiting {
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
 
 func TestSendN1N2TransferFailureNotificationUsesExactCallbackURI(t *testing.T) {
 	var receivedRequestURI string
@@ -35,6 +52,7 @@ func TestSendN1N2TransferFailureNotificationUsesExactCallbackURI(t *testing.T) {
 	jsonData := models.NewN1N2MessageTransferReqData()
 	jsonData.SetN1n2FailureTxfNotifURI(callbackURI)
 	ue := &amf_context.AmfUe{
+		TxLog: zap.NewNop().Sugar(),
 		N1N2Message: &amf_context.N1N2Message{
 			Request: models.N1N2MessageTransferRequest{
 				JsonData: jsonData,
@@ -45,6 +63,7 @@ func TestSendN1N2TransferFailureNotificationUsesExactCallbackURI(t *testing.T) {
 	}
 
 	SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
+	awaitNotification(t, ue)
 
 	// Close waits for the handler, which orders its writes before these reads.
 	server.Close()
@@ -146,5 +165,93 @@ func TestSendAmfStatusChangeNotifyUsesExactCallbackURI(t *testing.T) {
 	}
 	if receivedBody.GetAmfStatusInfoList()[0].GetStatusChange() != models.STATUSCHANGE_AMF_UNAVAILABLE {
 		t.Fatalf("unexpected status change %q", receivedBody.GetAmfStatusInfoList()[0].GetStatusChange())
+	}
+}
+
+// A sender that could not be told of the failure is still to be told of it, with the same cause,
+// whichever cause a later attempt gives.
+func TestFailedNotificationKeepsItsCause(t *testing.T) {
+	var causes []models.N1N2MessageTransferCause
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		notification := models.NewN1N2MsgTxfrFailureNotificationWithDefaults()
+		if err := json.NewDecoder(r.Body).Decode(notification); err != nil {
+			t.Errorf("decode notification: %v", err)
+		}
+		causes = append(causes, notification.GetCause())
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	jsonData := models.NewN1N2MessageTransferReqData()
+	jsonData.SetN1n2FailureTxfNotifURI(server.URL)
+	ue := &amf_context.AmfUe{TxLog: zap.NewNop().Sugar(), N1N2Message: &amf_context.N1N2Message{
+		Request: models.N1N2MessageTransferRequest{JsonData: jsonData},
+		Status:  models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE,
+	}}
+	want := models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_REACHABLE_FOR_SESSION
+	for _, cause := range []models.N1N2MessageTransferCause{want, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING} {
+		if SendN1N2TransferFailureNotification(ue, cause) {
+			t.Error("a sender that is still to be told was reported as told")
+		}
+		awaitNotification(t, ue)
+	}
+
+	server.Close() // waits for the handler, which orders its writes before these reads
+	if !slices.Equal(causes, []models.N1N2MessageTransferCause{want, want}) {
+		t.Errorf("notified causes %v, want %s twice", causes, want)
+	}
+	if ue.N1N2Message == nil || ue.N1N2Message.FailureCause != want {
+		t.Errorf("pending message %+v, want it kept with failure cause %s", ue.N1N2Message, want)
+	}
+}
+
+// The caller, on the UE's event channel, does not wait for the sender's answer. Until it comes the
+// notification is not sent again, and it does not drop a message queued in the meantime.
+func TestFailureNotificationDoesNotWaitForTheSender(t *testing.T) {
+	received, answer := make(chan struct{}, 2), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		received <- struct{}{}
+		<-answer
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	jsonData := models.NewN1N2MessageTransferReqData()
+	jsonData.SetN1n2FailureTxfNotifURI(server.URL)
+	failed := &amf_context.N1N2Message{
+		Request: models.N1N2MessageTransferRequest{JsonData: jsonData},
+		Status:  models.N1N2MESSAGETRANSFERCAUSE_ATTEMPTING_TO_REACH_UE,
+	}
+	ue := &amf_context.AmfUe{TxLog: zap.NewNop().Sugar(), N1N2Message: failed}
+	ue.SetEventChannel(t.Context())
+
+	returned := make(chan struct{})
+	ue.RunSerialized(func() {
+		defer close(returned)
+		for range 2 {
+			if SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING) {
+				t.Error("a sender that is still to be told was reported as told")
+			}
+		}
+	})
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		close(answer)
+		t.Fatal("the UE's event channel waits for the sender's answer")
+	}
+
+	<-received
+	next := &amf_context.N1N2Message{}
+	ue.RunOnEventChannel(t.Context(), func() { ue.N1N2Message = next })
+	close(answer)
+	for notifying := true; notifying; time.Sleep(time.Millisecond) {
+		ue.RunOnEventChannel(t.Context(), func() { notifying = failed.Notifying })
+	}
+	if ue.N1N2Message != next {
+		t.Error("the message queued in the meantime was dropped")
+	}
+	if len(received) != 0 {
+		t.Error("the notification was sent twice")
 	}
 }

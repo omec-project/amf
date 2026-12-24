@@ -626,6 +626,11 @@ func N1N2MessageTransferStatusProcedure(ueContextID string, reqUri string) (mode
 		return "", problemDetails
 	}
 
+	// Kept only to tell its sender of its failure. Status still says how the transfer was answered,
+	// which decides whether the sender is told at all.
+	if n1n2Message.FailureCause != "" {
+		return n1n2Message.FailureCause, nil
+	}
 	return n1n2Message.Status, nil
 }
 

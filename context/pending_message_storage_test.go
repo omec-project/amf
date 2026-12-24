@@ -211,3 +211,43 @@ func TestMarshalToleratesARanUeWithNoRan(t *testing.T) {
 		t.Fatalf("storing a context with no RAN attached must not fail: %v", err)
 	}
 }
+
+// A message that is pending only to tell its sender of its failure keeps the cause to give when the
+// context is stored.
+func TestStoredFailureCauseRoundTrips(t *testing.T) {
+	want := models.N1N2MESSAGETRANSFERCAUSE_FAILURE_CAUSE_UNSPECIFIED
+	pending := pendingN2OnlyMessage()
+	pending.N2Info, pending.FailureCause = nil, want
+	data, _ := pending.Request.GetJsonDataOk()
+	data.N2InfoContainer = nil
+
+	stored, err := gojson.Marshal(serialisablePendingMessage(pending))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var restored N1N2Message
+	if err := gojson.Unmarshal(stored, &restored); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if restored.FailureCause != want {
+		t.Errorf("restored failure cause %q, want %q", restored.FailureCause, want)
+	}
+}
+
+// A message that announces content it does not have is reported, not delivered without it.
+func TestPayloadsReportsMissingContent(t *testing.T) {
+	n1 := models.NewN1N2MessageTransferReqData()
+	n1.SetN1MessageContainer(*models.NewN1MessageContainer(models.N1MESSAGECLASS_SM, *models.NewRefToBinaryData("n1")))
+	n2 := models.NewN1N2MessageTransferReqData()
+	n2.SetN2InfoContainer(*models.NewN2InfoContainer(models.N2INFORMATIONCLASS_SM))
+
+	for want, data := range map[string]*models.N1N2MessageTransferReqData{
+		"N1MessageContainer present but BinaryDataN1Message is missing":  n1,
+		"N2InfoContainer present but BinaryDataN2Information is missing": n2,
+	} {
+		message := &N1N2Message{Request: models.N1N2MessageTransferRequest{JsonData: data}}
+		if _, _, err := message.Payloads(); err == nil || err.Error() != want {
+			t.Errorf("error %v, want %q", err, want)
+		}
+	}
+}

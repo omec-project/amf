@@ -7,6 +7,8 @@
 package message
 
 import (
+	"time"
+
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/lawfulintercept"
 	"github.com/omec-project/amf/logger"
@@ -18,18 +20,36 @@ import (
 	"github.com/omec-project/openapi/v2/models"
 )
 
+// SendDLNASTransport reports whether it sent the message.
 // backOffTimerUint = 7 means backoffTimer is null
 func SendDLNASTransport(ue *context.RanUe, anType models.AccessType, payloadContainerType uint8, nasPdu []byte,
 	pduSessionId int32, cause uint8, backOffTimerUint *uint8, backOffTimer uint8,
-) {
+) bool {
+	return sendDLNASTransportWithin(ue, anType, payloadContainerType, nasPdu, pduSessionId, cause,
+		backOffTimerUint, backOffTimer, 0)
+}
+
+// SendPendingDLNASTransport is SendDLNASTransport for a pending N1 message, which is kept and sent
+// again if this reports false: it waits for room in the SCTP load balancer's queue only for
+// RetryQueueTimeout.
+func SendPendingDLNASTransport(ue *context.RanUe, anType models.AccessType, payloadContainerType uint8, nasPdu []byte,
+	pduSessionId int32, cause uint8, backOffTimerUint *uint8, backOffTimer uint8,
+) bool {
+	return sendDLNASTransportWithin(ue, anType, payloadContainerType, nasPdu, pduSessionId, cause,
+		backOffTimerUint, backOffTimer, ngap_message.RetryQueueTimeout)
+}
+
+func sendDLNASTransportWithin(ue *context.RanUe, anType models.AccessType, payloadContainerType uint8, nasPdu []byte,
+	pduSessionId int32, cause uint8, backOffTimerUint *uint8, backOffTimer uint8, queueTimeout time.Duration,
+) bool {
 	if ue == nil {
 		logger.GmmLog.Error("RanUe is nil")
-		return
+		return false
 	}
 	amfUe := ue.AmfUe
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
-		return
+		return false
 	}
 	amfUe.GmmLog.Infoln("send DL NAS Transport")
 	var causePtr *uint8
@@ -40,9 +60,9 @@ func SendDLNASTransport(ue *context.RanUe, anType models.AccessType, payloadCont
 		uint8(pduSessionId), causePtr, backOffTimerUint, backOffTimer)
 	if err != nil {
 		amfUe.GmmLog.Error(err.Error())
-		return
+		return false
 	}
-	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
+	return ngap_message.SendDownlinkNasTransportWithin(ue, nasMsg, nil, queueTimeout)
 }
 
 // noteUEPolicyCommand is the Lawful Interception hook, reached through a package variable
@@ -485,6 +505,10 @@ func SendDeregistrationAccept(ue *context.RanUe) {
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 }
 
+// SendRegistrationAccept sends the accept, with the setup items of pduSessionResourceSetupList if it
+// goes in an Initial Context Setup Request. onSent, if not nil, is called when the accept has been
+// sent and those items with it or before it: by the first send and by each retransmission on T3550,
+// until it returns true, which says that what it does then is done.
 func SendRegistrationAccept(
 	ue *context.AmfUe,
 	anType models.AccessType,
@@ -492,6 +516,7 @@ func SendRegistrationAccept(
 	reactivationResult *[16]bool,
 	errPduSessionId, errCause []uint8,
 	pduSessionResourceSetupList *ngapType.PDUSessionResourceSetupListCxtReq,
+	onSent func() bool,
 ) {
 	ue.GmmLog.Infoln("send Registration Accept")
 
@@ -507,29 +532,53 @@ func SendRegistrationAccept(
 		return
 	}
 
+	setupsSent := pduSessionResourceSetupList == nil || len(pduSessionResourceSetupList.List) == 0
+	reportSent := func(sent, withSetups bool) {
+		if !sent {
+			return
+		}
+		setupsSent = setupsSent || withSetups
+		if setupsSent && onSent != nil && onSent() {
+			onSent = nil
+		}
+	}
+
 	if ranUe.UeContextRequest {
-		ngap_message.SendInitialContextSetupRequest(ue, anType, nasMsg, pduSessionResourceSetupList, nil, nil, nil)
+		reportSent(ngap_message.SendInitialContextSetupRequest(
+			ue, anType, nasMsg, pduSessionResourceSetupList, nil, nil, nil), true)
 	} else {
-		ngap_message.SendDownlinkNasTransport(ue.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS), nasMsg, nil)
+		reportSent(ngap_message.SendDownlinkNasTransport(
+			ue.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS), nasMsg, nil), false)
 	}
 
 	if context.AMF_Self().T3550Cfg.Enable {
 		cfg := context.AMF_Self().T3550Cfg
 		var t3550 *context.Timer
 		t3550 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
-			ranUe := ue.GetRanUe(anType)
-			if ranUe == nil {
-				// Not retransmitted, and T3550 left in place: it still runs, and its last
-				// expiry ends the procedure as for any unanswered accept.
-				ue.GmmLog.Warnln("[NAS] UE Context released, abort retransmission of Registration Accept")
-			} else {
+			// Serialized with the UE's NAS messages, since onSent delivers and clears its pending
+			// message, and only while T3550 is still this timer: a REGISTRATION COMPLETE or a
+			// failure queued ahead of this ends the procedure. The sends wait only a bounded time
+			// for the load balancer, so that they do not hold up those messages.
+			ue.RunSerialized(func() {
+				if ue.T3550 != t3550 {
+					return
+				}
+				ranUe := ue.GetRanUe(anType)
+				if ranUe == nil {
+					// Not retransmitted, and T3550 left in place: it still runs, and its last
+					// expiry ends the procedure as for any unanswered accept.
+					ue.GmmLog.Warnln("[NAS] UE Context released, abort retransmission of Registration Accept")
+					return
+				}
 				if ranUe.UeContextRequest && !ranUe.RecvdInitialContextSetupResponse {
-					ngap_message.SendInitialContextSetupRequest(ue, anType, nasMsg, pduSessionResourceSetupList, nil, nil, nil)
+					reportSent(ngap_message.SendInitialContextSetupRequestWithin(ue, anType, nasMsg,
+						pduSessionResourceSetupList, nil, nil, nil, ngap_message.RetryQueueTimeout), true)
 				} else {
 					ue.GmmLog.Warnf("T3550 expires, retransmit Registration Accept (retry: %d)", expireTimes)
-					ngap_message.SendDownlinkNasTransport(ranUe, nasMsg, nil)
+					reportSent(ngap_message.SendDownlinkNasTransportWithin(
+						ranUe, nasMsg, nil, ngap_message.RetryQueueTimeout), false)
 				}
-			}
+			})
 		}, func() {
 			ue.GmmLog.Warnf("T3550 Expires %d times, abort retransmission of Registration Accept", cfg.MaxRetryTimes)
 			// Serialized with the UE's NAS messages, so it cannot interleave with a REGISTRATION
