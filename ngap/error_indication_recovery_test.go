@@ -4,7 +4,11 @@
 package ngap
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/logger"
@@ -78,6 +82,20 @@ func awaitRecovery(t *testing.T, amfUe *context.AmfUe) {
 	}
 }
 
+// awaitNotification waits for the sender's answer to a failure notification for ue, if one is on its way.
+func awaitNotification(t *testing.T, ue *context.AmfUe) {
+	t.Helper()
+	ue.SetEventChannel(t.Context())
+	for waiting := true; waiting; {
+		if !ue.RunOnEventChannel(t.Context(), func() { waiting = ue.N1N2Message != nil && ue.N1N2Message.Notifying }) {
+			t.Fatal("the UE's event channel has stopped")
+		}
+		if waiting {
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
 // The defect: the AMF chose N2 over paging because the UE looked connected, the write
 // succeeded, and it answered N1N2_TRANSFER_INITIATED -- so nothing upstream retries. This
 // indication is the only notice it gets that the message went nowhere.
@@ -109,6 +127,54 @@ func TestErrorIndicationForAStaleUeIdReleasesTheContextAndPages(t *testing.T) {
 	// The pending message must survive: it is what the paging exists to deliver.
 	if amfUe.N1N2Message == nil {
 		t.Error("the pending message was discarded, so the page has nothing to deliver")
+	}
+}
+
+// A message that cannot be paged for is dropped only once its sender has been told, and one that is
+// pending only to tell its sender of a failure is not paged for.
+func TestFailedPageForPendingMessageIsNotified(t *testing.T) {
+	const anType = models.ACCESSTYPE__3_GPP_ACCESS
+	for name, tc := range map[string]struct {
+		answer            int
+		failureCause      models.N1N2MessageTransferCause
+		wantNotifications int32
+		wantKept          bool
+	}{
+		"sender told":              {answer: http.StatusNoContent, wantNotifications: 1},
+		"sender not told":          {answer: http.StatusInternalServerError, wantNotifications: 1, wantKept: true},
+		"nothing left to page for": {failureCause: models.N1N2MESSAGETRANSFERCAUSE_FAILURE_CAUSE_UNSPECIFIED, wantKept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var notifications atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				notifications.Add(1)
+				w.WriteHeader(tc.answer)
+			}))
+			defer server.Close()
+
+			amfUe := context.AMF_Self().NewAmfUe("")
+			t.Cleanup(amfUe.Remove)
+			amfUe.N1N2Message = pendingMessage()
+			amfUe.N1N2Message.FailureCause = tc.failureCause
+			data := models.NewN1N2MessageTransferReqData()
+			data.SetN1n2FailureTxfNotifURI(server.URL)
+			amfUe.N1N2Message.Request.SetJsonData(*data)
+
+			// Without a 5G-GUTI, no Paging can be built.
+			amfUe.Guti = ""
+			pageForPendingMessage(amfUe, anType)
+			awaitNotification(t, amfUe)
+
+			if got := notifications.Load(); got != tc.wantNotifications {
+				t.Errorf("%d notifications sent, want %d", got, tc.wantNotifications)
+			}
+			if kept := amfUe.N1N2Message != nil; kept != tc.wantKept {
+				t.Errorf("message kept %t, want %t", kept, tc.wantKept)
+			}
+			if got := amfUe.GetOnGoing(anType).Procedure; got == context.OnGoingProcedurePaging {
+				t.Error("the UE is left with a paging procedure that never started")
+			}
+		})
 	}
 }
 

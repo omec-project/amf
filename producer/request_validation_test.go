@@ -282,7 +282,7 @@ func TestN1N2TransferRefusesModifyAndReleaseForIdleUe(t *testing.T) {
 	}
 }
 
-// SM N2 information names its NGAP IE type (TS 29.518 clause 6.1.6.2.26), and only the types this
+// SM N2 information names its NGAP IE type (TS 29.518 clause 6.1.6.2.27), and only the types this
 // AMF relays are accepted. An unset or unsupported type used to be stored for an idle UE and
 // answered 202, though delivery sends setup requests only.
 func TestN1N2TransferRejectsMissingOrUnsupportedNgapIeType(t *testing.T) {

@@ -52,10 +52,13 @@ const (
 
 var (
 	sendDLNASTransport                    = gmm_message.SendDLNASTransport
+	sendPendingDLNASTransport             = gmm_message.SendPendingDLNASTransport
 	sendReleaseSmContextRequest           = consumer.SendReleaseSmContextRequest
 	selectSmf                             = consumer.SelectSmf
 	sendCreateSmContextRequest            = consumer.SendCreateSmContextRequest
 	sendUpdateSmContextRequest            = consumer.SendUpdateSmContextRequest
+	sendUpdateSmContextActivateUpCnxState = consumer.SendUpdateSmContextActivateUpCnxState
+	sendUpdateSmContextChangeAccessType   = consumer.SendUpdateSmContextChangeAccessType
 	getSubscribedNssaiForRegistration     = getSubscribedNssai
 	communicateWithUDMForRegistration     = communicateWithUDM
 	handleRequestedNssaiForRegistration   = handleRequestedNssai
@@ -64,6 +67,7 @@ var (
 	amPolicyControlCreateForRegistration  = consumer.AMPolicyControlCreate
 	sendRegistrationAcceptForRegistration = gmm_message.SendRegistrationAccept
 	sendRegistrationRejectForRegistration = gmm_message.SendRegistrationReject
+	sendServiceAcceptForServiceRequest    = sendServiceAccept
 )
 
 // removePendingPayloadFiles deletes the temp files openapi.Decode created for a pending
@@ -86,6 +90,225 @@ func removePendingPayloadFiles(m *context.N1N2Message) {
 		if err := util.CleanupBinaryTempFile(f); err != nil {
 			logger.GmmLog.Warnf("could not remove a pending N1N2 message temp file: %+v", err)
 		}
+	}
+}
+
+// takePendingPayloads has m hold its N1 message and N2 information as bytes, in N1Msg and N2Info, and
+// removes the files they may be in, so that m can be delivered again if this delivery fails.
+func takePendingPayloads(m *context.N1N2Message) error {
+	n1Msg, n2Info, err := m.Payloads()
+	if err != nil {
+		return err
+	}
+	m.N1Msg, m.N2Info = n1Msg, n2Info
+	removePendingPayloadFiles(m)
+	m.Request.BinaryDataN1Message, m.Request.BinaryDataN2Information = nil, nil
+	return nil
+}
+
+// takeAccessChangeSetup returns the setup in response, the SMF's answer to the change of
+// pending's session to 3GPP access: nil if the SMF asks for none, and an error if it asks for one
+// but gives none that can be used.
+//
+// The session has been moved, so what is queued for its old access is out of date, and an N1
+// message queued with that is discarded (TS 24.501 clauses 5.5.1.3.4 and 5.6.1.4.1). The setup
+// returned replaces it in the pending message, in case it cannot be sent now. If the SMF asks for no
+// setup the message is dropped, and if the setup cannot be used its delivery has failed.
+func takeAccessChangeSetup(ue *context.AmfUe, pending *context.N1N2Message,
+	response *models.UpdateSmContext200Response,
+) ([]byte, error) {
+	setup, err := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
+	responseJSON, _ := response.GetJsonDataOk()
+	if responseJSON.GetN2SmInfoType() != models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
+		clearDelivered(ue, pending)
+		return nil, nil
+	}
+	if err != nil {
+		failPending(ue, pending)
+		return nil, fmt.Errorf("read N2 SM information: %w", err)
+	}
+	if len(setup) == 0 {
+		failPending(ue, pending)
+		return nil, errors.New("PDU session setup without N2 SM information")
+	}
+
+	pending.N1Msg, pending.N2Info = nil, setup
+	if requestData, ok := pending.Request.GetJsonDataOk(); ok {
+		requestData.N1MessageContainer = nil
+	}
+	return setup, nil
+}
+
+// pendingMessage returns the message pending for ue, or nil if there is none to deliver. If all that
+// is left of it is to tell its sender that its delivery failed, pendingMessage starts that.
+func pendingMessage(ue *context.AmfUe) *context.N1N2Message {
+	pending := ue.N1N2Message
+	if pending == nil || pending.FailureCause == "" {
+		return pending
+	}
+	if callback.SendN1N2TransferFailureNotification(ue, pending.FailureCause) {
+		ue.N1N2Message = nil
+	}
+	return nil
+}
+
+// failPending gives up the delivery of pending, which has no content that can be delivered, and tells
+// its sender. If that fails, pending is kept without its content for pendingMessage to try again.
+func failPending(ue *context.AmfUe, pending *context.N1N2Message) {
+	pending.FailureCause = models.N1N2MESSAGETRANSFERCAUSE_FAILURE_CAUSE_UNSPECIFIED
+	removePendingPayloadFiles(pending)
+	pending.Request.BinaryDataN1Message, pending.Request.BinaryDataN2Information = nil, nil
+	pending.N1Msg, pending.N2Info = nil, nil
+	if requestData, ok := pending.Request.GetJsonDataOk(); ok {
+		requestData.N1MessageContainer, requestData.N2InfoContainer = nil, nil
+	}
+	pendingMessage(ue)
+}
+
+// checkPending returns pending with its payloads taken, or nil if there is none. If it cannot be
+// delivered, because its content is unusable or its session is gone, checkPending gives it up and
+// returns nil: that is no fault of the UE's request, which is answered as if nothing were pending.
+func checkPending(ue *context.AmfUe, pending *context.N1N2Message) *context.N1N2Message {
+	if pending == nil {
+		return nil
+	}
+	// Take the payloads captured when the message was stored. Re-reading the request's binary fields
+	// returns nothing and no error, so an empty payload used to travel to the RAN as a PDU Session
+	// Resource Setup with no transfer in it.
+	err := takePendingPayloads(pending)
+	if err == nil && pending.N2Info != nil {
+		// The SM information's session ID is mandatory; the request's is optional and may be absent
+		// (TS 29.518 clauses 6.1.6.2.18 and 6.1.6.2.26).
+		if smInfo, ok := pendingSmInfo(pending); !ok {
+			err = errors.New("pending N2 information is not SM information")
+		} else if _, exist := ue.SmContextFindByPDUSessionID(smInfo.GetPduSessionId()); !exist {
+			err = errors.New("pdu session id does not exist")
+		}
+	}
+	if err != nil {
+		ue.GmmLog.Errorf("pending N1N2 message unusable: %+v", err)
+		failPending(ue, pending)
+		return nil
+	}
+	return pending
+}
+
+// pendingSmInfo returns the SM information of the N2 information in pending, if it has any.
+func pendingSmInfo(pending *context.N1N2Message) (*models.N2SmInformation, bool) {
+	requestData, _ := pending.Request.GetJsonDataOk()
+	n2InfoContainer, _ := requestData.GetN2InfoContainerOk()
+	return n2InfoContainer.GetSmInfoOk()
+}
+
+// replacePendingSetup updates the setup in pending if its session is one of reactivated, the sessions
+// that the accept about to be sent sets up, with the N2 information the SMF gave for each. What is
+// queued is out of date then, and must not be delivered later if the accept cannot be sent.
+func replacePendingSetup(ue *context.AmfUe, pending *context.N1N2Message, reactivated map[int32][]byte) {
+	if pending == nil || ue.N1N2Message != pending {
+		return
+	}
+	smInfo, _ := pendingSmInfo(pending)
+	setup, ok := reactivated[smInfo.GetPduSessionId()]
+	if !ok {
+		return
+	}
+	if err := takePendingPayloads(pending); err != nil {
+		ue.GmmLog.Errorf("pending N1N2 message unusable: %+v", err)
+		failPending(ue, pending)
+		return
+	}
+	pending.N2Info = setup
+	if n2InfoContent, ok := smInfo.GetN2InfoContentOk(); ok {
+		n2InfoContent.SetNgapIeType(models.NGAPIETYPE_PDU_RES_SETUP_REQ)
+	}
+}
+
+// supersedePendingSetup drops the setup in pending if its session is one of reactivated, which the
+// accept just sent has set up: delivered later, the setup would set the session up again. An N1 message
+// queued with the setup stays pending.
+func supersedePendingSetup(ue *context.AmfUe, pending *context.N1N2Message, reactivated map[int32][]byte) {
+	if !isPending(ue, pending) {
+		return
+	}
+	smInfo, _ := pendingSmInfo(pending)
+	pduSessionID := smInfo.GetPduSessionId()
+	if _, ok := reactivated[pduSessionID]; !ok {
+		return
+	}
+	if len(pending.N1Msg) == 0 {
+		clearDelivered(ue, pending)
+		return
+	}
+	// The N1 message is sent for the request's session ID, which is optional and may have been given
+	// with the N2 information only.
+	requestData, _ := pending.Request.GetJsonDataOk()
+	requestData.SetPduSessionId(pduSessionID)
+	pending.N2Info, requestData.N2InfoContainer = nil, nil
+}
+
+// isPending reports whether m is still to be delivered to ue: not delivered, replaced or given up.
+func isPending(ue *context.AmfUe, m *context.N1N2Message) bool {
+	return m != nil && ue.N1N2Message == m && m.FailureCause == ""
+}
+
+// clearDelivered drops delivered, a message the RAN has taken, from ue. It does nothing if delivered
+// is nil, or if its delivery has been given up or another message queued for the UE in the meantime.
+//
+// This and SendN1N2TransferFailureNotification end a delivery. Until one of them does, the message
+// stays pending and whatever comes next delivers it: T3550 sending the accept again, the UE's
+// REGISTRATION COMPLETE for an N1 message whose accept was sent, or the UE's next request. Other than
+// that it is dropped only when there is nothing left to deliver: the SMF asks for no setup, or has
+// given another one (supersedePendingSetup). Content that cannot be delivered is a failure to notify
+// (failPending).
+func clearDelivered(ue *context.AmfUe, delivered *context.N1N2Message) {
+	if isPending(ue, delivered) {
+		ue.N1N2Message = nil
+	}
+}
+
+// deliverPendingN1 sends the N1 message of pending, which has no N2 information, to the UE, and drops
+// pending if it was sent. It is called once the accept has been sent, and does nothing if pending is no
+// longer to be delivered: T3550 calls it again with each retransmission of the accept.
+func deliverPendingN1(ue *context.AmfUe, anType models.AccessType, pending *context.N1N2Message) {
+	if !isPending(ue, pending) {
+		return
+	}
+	ranUe := ue.GetRanUe(anType)
+	requestData, _ := pending.Request.GetJsonDataOk()
+	n1MessageContainer, _ := requestData.GetN1MessageContainerOk()
+	sent := true
+	switch n1MessageContainer.GetN1MessageClass() {
+	case models.N1MESSAGECLASS_SM:
+		sent = sendPendingDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeN1SMInfo,
+			pending.N1Msg, requestData.GetPduSessionId(), 0, nil, 0)
+	case models.N1MESSAGECLASS_LPP:
+		sent = sendPendingDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeLPP, pending.N1Msg, 0, 0, nil, 0)
+	case models.N1MESSAGECLASS_SMS:
+		sent = sendPendingDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeSMS, pending.N1Msg, 0, 0, nil, 0)
+	case models.N1MESSAGECLASS_UPDP:
+		sent = sendPendingDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeUEPolicy, pending.N1Msg, 0, 0, nil, 0)
+	}
+	if sent {
+		clearDelivered(ue, pending)
+	}
+}
+
+// deliverPendingN1OnComplete delivers the pending N1 message that could not be sent after the
+// Registration Accept the UE has now answered. T3550 has been stopped, so nothing else sends it before
+// the UE's next request. Like the accept, it leaves a pending message alone if the UE's registration
+// request had no Allowed PDU session status.
+func deliverPendingN1OnComplete(ue *context.AmfUe, anType models.AccessType) {
+	pending := ue.N1N2Message
+	if !isPending(ue, pending) || ue.RegistrationRequest.AllowedPDUSessionStatus == nil {
+		return
+	}
+	if err := takePendingPayloads(pending); err != nil {
+		ue.GmmLog.Errorf("pending N1N2 message unusable: %+v", err)
+		failPending(ue, pending)
+		return
+	}
+	if pending.N2Info == nil {
+		deliverPendingN1(ue, anType, pending)
 	}
 }
 
@@ -1075,7 +1298,7 @@ func HandleInitialRegistration(ctx ctxt.Context, ue *context.AmfUe, anType model
 	}
 
 	if anType == models.ACCESSTYPE__3_GPP_ACCESS {
-		sendRegistrationAcceptForRegistration(ue, anType, nil, nil, nil, nil, nil)
+		sendRegistrationAcceptForRegistration(ue, anType, nil, nil, nil, nil, nil, nil, nil)
 	} else {
 		// TS 23.502 4.12.2.2 10a ~ 13: if non-3gpp, AMF should send initial context setup request to N3IWF first,
 		// and send registration accept after receiving initial context setup response
@@ -1240,6 +1463,24 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 	ctxList := ngapType.PDUSessionResourceSetupListCxtReq{}
 	suList := ngapType.PDUSessionResourceSetupListSUReq{}
 
+	// The session whose pending setup request is delivered below is left out of the uplink data
+	// reactivation, so it gets one setup item. It is delivered only if the UE sent the Allowed PDU
+	// session status: without that IE the session is reactivated as usual, or it would get none.
+	var targetPduSessionId int32
+	n1n2Message := pendingMessage(ue)
+	if registrationRequest.AllowedPDUSessionStatus != nil {
+		n1n2Message = checkPending(ue, n1n2Message)
+		if n1n2Message != nil {
+			smInfo, _ := pendingSmInfo(n1n2Message)
+			n2InfoContent, _ := smInfo.GetN2InfoContentOk()
+			if n2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_SETUP_REQ {
+				targetPduSessionId = smInfo.GetPduSessionId()
+			}
+		}
+	}
+
+	// reactivated has the N2 information of the sessions whose reactivation gave the accept a setup item.
+	reactivated := make(map[int32][]byte)
 	if registrationRequest.UplinkDataStatus != nil {
 		uplinkDataPsi := nasConvert.PSIToBooleanArray(registrationRequest.UplinkDataStatus.Buffer)
 		reactivationResult = new([16]bool)
@@ -1266,10 +1507,13 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 		} else {
 			for idx, hasUplinkData := range uplinkDataPsi {
 				pduSessionId := int32(idx)
+				if pduSessionId == targetPduSessionId {
+					continue
+				}
 				if smContext, ok := ue.SmContextFindByPDUSessionID(pduSessionId); ok {
 					// uplink data are pending for the corresponding PDU session identity
 					if hasUplinkData && smContext.AccessType() == models.ACCESSTYPE__3_GPP_ACCESS {
-						response, errResponse, problemDetail, err := consumer.SendUpdateSmContextActivateUpCnxState(
+						response, errResponse, problemDetail, err := sendUpdateSmContextActivateUpCnxState(
 							ctx, ue, smContext, anType)
 						if response == nil {
 							reactivationResult[pduSessionId] = true
@@ -1302,6 +1546,9 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 							binaryDataN2SmInformation, err := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
 							if err != nil {
 								ue.GmmLog.Errorf("could not read N2 SM information: %v", err)
+							}
+							if len(binaryDataN2SmInformation) != 0 {
+								reactivated[pduSessionId] = binaryDataN2SmInformation
 							}
 							if ranUe.UeContextRequest {
 								ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList, pduSessionId,
@@ -1346,23 +1593,18 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 		}
 	}
 
+	// pendingSetup is the pending message whose setup item goes out with the Registration Accept. It
+	// stays pending until that is sent. pendingSetupID is the setup's session: a message given up no
+	// longer has it.
+	var pendingSetup *context.N1N2Message
+	var pendingSetupID int32
 	if registrationRequest.AllowedPDUSessionStatus != nil {
 		allowedPsis := nasConvert.PSIToBooleanArray(registrationRequest.AllowedPDUSessionStatus.Buffer)
-		n1n2Message := ue.N1N2Message
+		// Again, since the session may have been released above.
+		n1n2Message = checkPending(ue, n1n2Message)
 		if n1n2Message != nil {
-			requestData, _ := n1n2Message.Request.GetJsonDataOk()
+			n1Msg, n2Info := n1n2Message.N1Msg, n1n2Message.N2Info
 
-			// Take the payloads captured when the message was stored. Re-reading the
-			// request's binary fields returns nothing and no error, so an empty
-			// payload used to travel to the RAN as a PDU Session Resource Setup with
-			// no transfer in it.
-			n1Msg, n2Info, err := n1n2Message.Payloads()
-			if err != nil {
-				logger.GmmLog.Errorf("pending N1N2 message unusable: %+v", err)
-				return err
-			}
-
-			removePendingPayloadFiles(n1n2Message)
 			// downlink signalling
 			if n2Info == nil {
 				if len(suList.List) != 0 {
@@ -1371,45 +1613,38 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 					if buildErr != nil {
 						return buildErr
 					}
-					ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList)
+					if ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList) {
+						deliverPendingN1(ue, anType, n1n2Message)
+					}
 				} else {
 					gmm_message.SendRegistrationAccept(ue, anType, pduSessionStatus,
-						reactivationResult, errPduSessionId, errCause, &ctxList)
+						reactivationResult, errPduSessionId, errCause, &ctxList, nil,
+						func() { deliverPendingN1(ue, anType, n1n2Message) })
 				}
-				switch requestData.N1MessageContainer.N1MessageClass {
-				case models.N1MESSAGECLASS_SM:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeN1SMInfo,
-						n1Msg, requestData.GetPduSessionId(), 0, nil, 0)
-				case models.N1MESSAGECLASS_LPP:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeLPP, n1Msg, 0, 0, nil, 0)
-				case models.N1MESSAGECLASS_SMS:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeSMS, n1Msg, 0, 0, nil, 0)
-				case models.N1MESSAGECLASS_UPDP:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeUEPolicy, n1Msg, 0, 0, nil, 0)
-				}
-				ue.N1N2Message = nil
 				return nil
 			}
 
-			smInfo := requestData.N2InfoContainer.SmInfo
-			smContext, exist := ue.SmContextFindByPDUSessionID(requestData.GetPduSessionId())
-			if !exist {
-				ue.N1N2Message = nil
-				return fmt.Errorf("pdu session id does not exist")
-			}
+			smInfo, _ := pendingSmInfo(n1n2Message)
+			smContext, _ := ue.SmContextFindByPDUSessionID(smInfo.GetPduSessionId())
 
+			// settled is false if the session could not be moved to 3GPP access: the message is kept to
+			// try again.
+			settled := true
 			if smContext.AccessType() == models.ACCESSTYPE_NON_3_GPP_ACCESS {
 				if reactivationResult == nil {
 					reactivationResult = new([16]bool)
 				}
-				if allowedPsis[requestData.GetPduSessionId()] {
+				if allowedPsis[smInfo.GetPduSessionId()] {
 					// TODO: error handling
-					response, errRes, _, updateErr := consumer.SendUpdateSmContextChangeAccessType(ctx, ue, smContext, true)
+					response, errRes, _, updateErr := sendUpdateSmContextChangeAccessType(ctx, ue, smContext, true)
 					if updateErr != nil {
-						return updateErr
-					} else if response == nil {
-						reactivationResult[requestData.GetPduSessionId()] = true
-						errPduSessionId = append(errPduSessionId, uint8(requestData.GetPduSessionId()))
+						ue.GmmLog.Errorf("change access type of PDU Session[%d]: %+v", smInfo.GetPduSessionId(), updateErr)
+					}
+					if response == nil {
+						// Kept: the session stays on its old access.
+						settled = false
+						reactivationResult[smInfo.GetPduSessionId()] = true
+						errPduSessionId = append(errPduSessionId, uint8(smInfo.GetPduSessionId()))
 						cause := nasMessage.Cause5GMMProtocolErrorUnspecified
 						if errRes != nil && errRes.HasJsonData() {
 							errJSON, _ := errRes.GetJsonDataOk()
@@ -1427,34 +1662,53 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 					} else {
 						smContext.SetUserLocation(ue.GetLocation())
 						smContext.SetAccessType(models.ACCESSTYPE__3_GPP_ACCESS)
-						responseJSON, _ := response.GetJsonDataOk()
-						if response.GetBinaryDataN2SmInformation() != nil &&
-							responseJSON.GetN2SmInfoType() == models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
-							binaryDataN2SmInformation, readErr := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
-							if readErr != nil {
-								ue.GmmLog.Errorf("could not read N2 SM information: %+v", readErr)
-							}
-							ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, requestData.GetPduSessionId(),
-								smContext.Snssai(), nil, binaryDataN2SmInformation)
+						setup, setupErr := takeAccessChangeSetup(ue, n1n2Message, response)
+						switch {
+						case setupErr != nil:
+							ue.GmmLog.Errorf("PDU Session[%d] moved to 3GPP access but not set up: %+v", smInfo.GetPduSessionId(), setupErr)
+							reactivationResult[smInfo.GetPduSessionId()] = true
+							errPduSessionId = append(errPduSessionId, uint8(smInfo.GetPduSessionId()))
+							errCause = append(errCause, nasMessage.Cause5GMMProtocolErrorUnspecified)
+						case setup == nil:
+						case ranUe.UeContextRequest:
+							ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList, smInfo.GetPduSessionId(),
+								smContext.Snssai(), nil, setup)
+						default:
+							ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(),
+								smContext.Snssai(), nil, setup)
+						}
+						if setup != nil {
+							pendingSetup, pendingSetupID = n1n2Message, smInfo.GetPduSessionId()
 						}
 					}
 				} else {
 					ue.GmmLog.Warnf("UE was reachable but did not accept to re-activate the PDU Session[%d]",
-						requestData.GetPduSessionId())
+						smInfo.GetPduSessionId())
 					callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_REACHABLE_FOR_SESSION)
 				}
 			} else if smInfo.N2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_SETUP_REQ {
 				var nasPdu []byte
 				if n1Msg != nil {
 					pduSessionId := uint8(smInfo.GetPduSessionId())
+					var err error
 					nasPdu, err = gmm_message.BuildDLNASTransport(ue, anType, nasMessage.PayloadContainerTypeN1SMInfo,
 						n1Msg, pduSessionId, nil, nil, 0)
 					if err != nil {
 						return err
 					}
 				}
-				ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(),
-					*smInfo.SNssai, nasPdu, n2Info)
+				if ranUe.UeContextRequest {
+					ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList, smInfo.GetPduSessionId(),
+						smInfo.GetSNssai(), nasPdu, n2Info)
+				} else {
+					ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(),
+						smInfo.GetSNssai(), nasPdu, n2Info)
+				}
+				pendingSetup, pendingSetupID = n1n2Message, smInfo.GetPduSessionId()
+			}
+			if pendingSetup == nil && settled {
+				// Nothing left to deliver: a later request must not process it again.
+				clearDelivered(ue, n1n2Message)
 			}
 		}
 	}
@@ -1486,12 +1740,30 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 	// TODO: GUTI reassignment if need (based on operator poilcy)
 	// TODO: T3512/Non3GPP de-registration timer reassignment if need (based on operator policy)
 
+	replacePendingSetup(ue, n1n2Message, reactivated)
+	setupsSent := func() {
+		clearDelivered(ue, pendingSetup)
+		pendingSetup = nil
+		supersedePendingSetup(ue, n1n2Message, reactivated)
+	}
+	// Until the setup of pendingSetup has been sent, T3550 sends it only while it is to be delivered:
+	// its sender may have been told of its failure.
+	dropFailedSetup := func() {
+		if pendingSetup == nil || isPending(ue, pendingSetup) {
+			return
+		}
+		ctxList.List = slices.DeleteFunc(ctxList.List, func(item ngapType.PDUSessionResourceSetupItemCxtReq) bool {
+			return item.PDUSessionID.Value == int64(pendingSetupID)
+		})
+	}
 	if ranUe.UeContextRequest {
 		if anType == models.ACCESSTYPE__3_GPP_ACCESS {
 			gmm_message.SendRegistrationAccept(ue, anType, pduSessionStatus, reactivationResult,
-				errPduSessionId, errCause, &ctxList)
+				errPduSessionId, errCause, &ctxList, dropFailedSetup, setupsSent)
 		} else {
-			ngap_message.SendInitialContextSetupRequest(ue, anType, nil, &ctxList, nil, nil, nil)
+			if ngap_message.SendInitialContextSetupRequest(ue, anType, nil, &ctxList, nil, nil, nil) {
+				setupsSent()
+			}
 			registrationAccept, err := gmm_message.BuildRegistrationAccept(ue, anType,
 				pduSessionStatus, reactivationResult, errPduSessionId, errCause)
 			if err != nil {
@@ -1505,10 +1777,12 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ctx ctxt.Context, ue *context
 		nasPdu, err := gmm_message.BuildRegistrationAccept(ue, anType, pduSessionStatus, reactivationResult,
 			errPduSessionId, errCause)
 		if err != nil {
-			ue.GmmLog.Error(err.Error())
+			return fmt.Errorf("build registration accept: %w", err)
 		}
 		if len(suList.List) != 0 {
-			ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList)
+			if ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList) {
+				setupsSent()
+			}
 		} else {
 			ngap_message.SendDownlinkNasTransport(ranUe, nasPdu, nil)
 		}
@@ -2278,22 +2552,23 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 	// TODO: workaround to send service accept in ICSR
 	ranUe.UeContextRequest = true
 	if serviceType == nasMessage.ServiceTypeSignalling {
-		err := sendServiceAccept(ue, anType, serviceType, ctxList, suList, nil, nil, nil, nil)
+		err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, nil, nil, nil, nil)
 		return err
 	}
-	n1n2Message := ue.N1N2Message
-	if n1n2Message != nil {
-		requestData, _ := n1n2Message.Request.GetJsonDataOk()
-		if n1n2Message.Request.HasBinaryDataN2Information() {
-			if requestData.N2InfoContainer.N2InformationClass == models.N2INFORMATIONCLASS_SM {
-				targetPduSessionId = requestData.N2InfoContainer.SmInfo.PduSessionId
-			} else {
-				ue.N1N2Message = nil
-				return fmt.Errorf("service request triggered by Network has not implemented about non SM N2Info")
-			}
+	n1n2Message := pendingMessage(ue)
+	// The session whose pending N2 information is delivered below is left out of the uplink data
+	// reactivation, so it gets one setup item. Only a Mobile Terminated Services request delivers
+	// it: for another service type the session is reactivated as usual, or it would get none.
+	if serviceType == nasMessage.ServiceTypeMobileTerminatedServices {
+		n1n2Message = checkPending(ue, n1n2Message)
+		if n1n2Message != nil && n1n2Message.N2Info != nil {
+			smInfo, _ := pendingSmInfo(n1n2Message)
+			targetPduSessionId = smInfo.GetPduSessionId()
 		}
 	}
 
+	// reactivated has the N2 information of the sessions whose reactivation gave the accept a setup item.
+	reactivated := make(map[int32][]byte)
 	if serviceRequest.UplinkDataStatus != nil {
 		uplinkDataPsi := nasConvert.PSIToBooleanArray(serviceRequest.UplinkDataStatus.Buffer)
 		reactivationResult = new([16]bool)
@@ -2303,7 +2578,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 
 			if pduSessionID != targetPduSessionId {
 				if uplinkDataPsi[pduSessionID] && smContext.AccessType() == models.ACCESSTYPE__3_GPP_ACCESS {
-					response, errRes, _, err := consumer.SendUpdateSmContextActivateUpCnxState(
+					response, errRes, _, err := sendUpdateSmContextActivateUpCnxState(
 						ctx, ue, smContext, models.ACCESSTYPE__3_GPP_ACCESS)
 					if err != nil {
 						ue.GmmLog.Errorf("SendUpdateSmContextActivateUpCnxState[pduSessionID:%d] Error: %+v",
@@ -2325,20 +2600,21 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 							}
 						}
 						errCause = append(errCause, cause)
-					} else if ranUe.UeContextRequest {
-						binaryDataN2SmInformation, err := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
-						if err != nil {
-							ue.GmmLog.Errorf("error reading BinaryDataN2SmInformation: %+v", err)
-						}
-						ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList,
-							pduSessionID, smContext.Snssai(), nil, binaryDataN2SmInformation)
 					} else {
 						binaryDataN2SmInformation, err := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
 						if err != nil {
 							ue.GmmLog.Errorf("error reading BinaryDataN2SmInformation: %+v", err)
 						}
-						ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList,
-							pduSessionID, smContext.Snssai(), nil, binaryDataN2SmInformation)
+						if len(binaryDataN2SmInformation) != 0 {
+							reactivated[pduSessionID] = binaryDataN2SmInformation
+						}
+						if ranUe.UeContextRequest {
+							ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList,
+								pduSessionID, smContext.Snssai(), nil, binaryDataN2SmInformation)
+						} else {
+							ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList,
+								pduSessionID, smContext.Snssai(), nil, binaryDataN2SmInformation)
+						}
 					}
 				}
 			}
@@ -2370,49 +2646,37 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 			return true
 		})
 	}
+	// settled is false while the pending message is still to be delivered: by a Mobile Terminated
+	// Services request (TS 24.501 clause 5.6.1.2.1), or once the UE allows the session on 3GPP access or
+	// the SMF moves it there.
+	settled := serviceType == nasMessage.ServiceTypeMobileTerminatedServices
+	replacePendingSetup(ue, n1n2Message, reactivated)
 	switch serviceType {
 	case nasMessage.ServiceTypeMobileTerminatedServices: // Trigger by Network
-		if n1n2Message != nil {
-			requestData, _ := n1n2Message.Request.GetJsonDataOk()
-
-			// Take the payloads captured when the message was stored. Re-reading the
-			// request's binary fields returns nothing and no error, so an empty
-			// payload used to travel to the RAN as a PDU Session Resource Setup with
-			// no transfer in it.
-			n1Msg, n2Info, err := n1n2Message.Payloads()
+		// Again, since the session may have been released above.
+		n1n2Message = checkPending(ue, n1n2Message)
+		if n1n2Message == nil {
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList,
+				acceptPduSessionPsi, reactivationResult, errPduSessionId, errCause)
 			if err != nil {
-				logger.GmmLog.Errorf("pending N1N2 message unusable: %+v", err)
 				return err
 			}
+		} else {
+			n1Msg, n2Info := n1n2Message.N1Msg, n1n2Message.N2Info
 
-			removePendingPayloadFiles(n1n2Message)
 			// downlink signalling
 			if n2Info == nil {
-				err = sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+				err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 					reactivationResult, errPduSessionId, errCause)
 				if err != nil {
 					return err
 				}
-				switch requestData.N1MessageContainer.N1MessageClass {
-				case models.N1MESSAGECLASS_SM:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeN1SMInfo, n1Msg, requestData.GetPduSessionId(), 0, nil, 0)
-				case models.N1MESSAGECLASS_LPP:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeLPP, n1Msg, 0, 0, nil, 0)
-				case models.N1MESSAGECLASS_SMS:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeSMS, n1Msg, 0, 0, nil, 0)
-				case models.N1MESSAGECLASS_UPDP:
-					sendDLNASTransport(ranUe, anType, nasMessage.PayloadContainerTypeUEPolicy, n1Msg, 0, 0, nil, 0)
-				}
-				ue.N1N2Message = nil
+				deliverPendingN1(ue, anType, n1n2Message)
 				return nil
 			}
 			// TODO: Area of validity for the N2 SM information
-			smInfo := requestData.N2InfoContainer.SmInfo
-			smContext, exist := ue.SmContextFindByPDUSessionID(requestData.GetPduSessionId())
-			if !exist {
-				ue.N1N2Message = nil
-				return fmt.Errorf("service request triggered by Network error for pduSessionId does not exist")
-			}
+			smInfo, _ := pendingSmInfo(n1n2Message)
+			smContext, _ := ue.SmContextFindByPDUSessionID(smInfo.GetPduSessionId())
 
 			if smContext.AccessType() == models.ACCESSTYPE_NON_3_GPP_ACCESS {
 				if serviceRequest.AllowedPDUSessionStatus != nil {
@@ -2420,14 +2684,17 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 					if reactivationResult == nil {
 						reactivationResult = new([16]bool)
 					}
-					if allowPduSessionPsi[requestData.GetPduSessionId()] {
-						response, errRes, _, err1 := consumer.SendUpdateSmContextChangeAccessType(
+					if allowPduSessionPsi[smInfo.GetPduSessionId()] {
+						response, errRes, _, err1 := sendUpdateSmContextChangeAccessType(
 							ctx, ue, smContext, true)
 						if err1 != nil {
-							return err1
-						} else if response == nil {
-							reactivationResult[requestData.GetPduSessionId()] = true
-							errPduSessionId = append(errPduSessionId, uint8(requestData.GetPduSessionId()))
+							ue.GmmLog.Errorf("change access type of PDU Session[%d]: %+v", smInfo.GetPduSessionId(), err1)
+						}
+						if response == nil {
+							// Kept: the session stays on its old access.
+							settled = false
+							reactivationResult[smInfo.GetPduSessionId()] = true
+							errPduSessionId = append(errPduSessionId, uint8(smInfo.GetPduSessionId()))
 							cause := nasMessage.Cause5GMMProtocolErrorUnspecified
 							if errRes != nil && errRes.HasJsonData() {
 								errJSON, _ := errRes.GetJsonDataOk()
@@ -2445,36 +2712,35 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 						} else {
 							smContext.SetUserLocation(ue.GetLocation())
 							smContext.SetAccessType(models.ACCESSTYPE__3_GPP_ACCESS)
-							responseJSON, _ := response.GetJsonDataOk()
-							if response.GetBinaryDataN2SmInformation() != nil &&
-								responseJSON.GetN2SmInfoType() == models.N2SMINFOTYPE_PDU_RES_SETUP_REQ {
-								if ranUe.UeContextRequest {
-									binaryDataN2SmInformation, err1 := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
-									if err1 != nil {
-										ue.GmmLog.Errorf("error reading BinaryDataN2SmInformation: %+v", err1)
-									}
-									ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList,
-										requestData.GetPduSessionId(), smContext.Snssai(), nil, binaryDataN2SmInformation)
-								} else {
-									binaryDataN2SmInformation, err1 := util.ReadAndCleanupBinaryTempFile(response.GetBinaryDataN2SmInformation())
-									if err1 != nil {
-										ue.GmmLog.Errorf("error reading BinaryDataN2SmInformation: %+v", err1)
-									}
-									ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList,
-										requestData.GetPduSessionId(), smContext.Snssai(), nil, binaryDataN2SmInformation)
-								}
+							setup, setupErr := takeAccessChangeSetup(ue, n1n2Message, response)
+							switch {
+							case setupErr != nil:
+								ue.GmmLog.Errorf("PDU Session[%d] moved to 3GPP access but not set up: %+v", smInfo.GetPduSessionId(), setupErr)
+								reactivationResult[smInfo.GetPduSessionId()] = true
+								errPduSessionId = append(errPduSessionId, uint8(smInfo.GetPduSessionId()))
+								errCause = append(errCause, nasMessage.Cause5GMMProtocolErrorUnspecified)
+							case setup == nil:
+							case ranUe.UeContextRequest:
+								ngap_message.AppendPDUSessionResourceSetupListCxtReq(&ctxList, smInfo.GetPduSessionId(),
+									smContext.Snssai(), nil, setup)
+							default:
+								ngap_message.AppendPDUSessionResourceSetupListSUReq(&suList, smInfo.GetPduSessionId(),
+									smContext.Snssai(), nil, setup)
 							}
 						}
 					} else {
 						ue.GmmLog.Warnf("UE was reachable but did not accept to re-activate the PDU Session[%d]",
-							requestData.GetPduSessionId())
+							smInfo.GetPduSessionId())
 						callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_REACHABLE_FOR_SESSION)
 					}
+				} else {
+					settled = false
 				}
 			} else if smInfo.N2InfoContent.GetNgapIeType() == models.NGAPIETYPE_PDU_RES_SETUP_REQ {
 				var nasPdu []byte
 				if n1Msg != nil {
 					pduSessionId := uint8(smInfo.GetPduSessionId())
+					var err error
 					nasPdu, err = gmm_message.BuildDLNASTransport(ue, anType, nasMessage.PayloadContainerTypeN1SMInfo,
 						n1Msg, pduSessionId, nil, nil, 0)
 					if err != nil {
@@ -2488,7 +2754,7 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 						nasPdu, n2Info)
 				}
 			}
-			err = sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 				reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err
@@ -2496,11 +2762,6 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 		}
 		// downlink signaling
 		if ue.ConfigurationUpdateMessage != nil {
-			err := sendServiceAccept(ue, anType, serviceType, ctxList, suList,
-				acceptPduSessionPsi, reactivationResult, errPduSessionId, errCause)
-			if err != nil {
-				return err
-			}
 			mobilityRestrictionList := ngap_message.BuildIEMobilityRestrictionList(ue)
 			ngap_message.SendDownlinkNasTransport(ue.GetRanUe(models.ACCESSTYPE__3_GPP_ACCESS),
 				ue.ConfigurationUpdateMessage, &mobilityRestrictionList)
@@ -2535,13 +2796,13 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 					return nil
 				}
 			}
-			err := sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 				reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err
 			}
 		} else {
-			err := sendServiceAccept(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
+			err := sendServiceAcceptForServiceRequest(ue, anType, serviceType, ctxList, suList, acceptPduSessionPsi,
 				reactivationResult, errPduSessionId, errCause)
 			if err != nil {
 				return err
@@ -2553,9 +2814,16 @@ func HandleServiceRequest(ctx ctxt.Context, ue *context.AmfUe, anType models.Acc
 	if len(errPduSessionId) != 0 {
 		ue.GmmLog.Info(errPduSessionId, errCause)
 	}
-	ue.N1N2Message = nil
+	if settled {
+		clearDelivered(ue, n1n2Message)
+	}
+	supersedePendingSetup(ue, n1n2Message, reactivated)
 	return nil
 }
+
+// errServiceAcceptNotSent keeps HandleServiceRequest from dropping the pending message whose setup
+// went with the accept.
+var errServiceAcceptNotSent = errors.New("service accept not sent to the RAN")
 
 func sendServiceAccept(ue *context.AmfUe, anType models.AccessType, serviceType uint8,
 	ctxList ngapType.PDUSessionResourceSetupListCxtReq,
@@ -2575,20 +2843,26 @@ func sendServiceAccept(ue *context.AmfUe, anType models.AccessType, serviceType 
 		if err != nil {
 			return err
 		}
+		var setupList *ngapType.PDUSessionResourceSetupListCxtReq
 		if len(ctxList.List) != 0 {
-			ngap_message.SendInitialContextSetupRequest(ue, anType, nasPdu, &ctxList, nil, nil, nil)
-		} else {
-			ngap_message.SendInitialContextSetupRequest(ue, anType, nasPdu, nil, nil, nil, nil)
+			setupList = &ctxList
 		}
+		sent := ngap_message.SendInitialContextSetupRequest(ue, anType, nasPdu, setupList, nil, nil, nil)
 		reportServiceAccept(ue, serviceType)
+		if !sent {
+			return errServiceAcceptNotSent
+		}
 	} else if len(suList.List) != 0 {
 		nasPdu, err := gmm_message.BuildServiceAccept(ue, anType, pDUSessionStatus, reactivationResult,
 			errPduSessionId, errCause)
 		if err != nil {
 			return err
 		}
-		ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList)
+		sent := ngap_message.SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList)
 		reportServiceAccept(ue, serviceType)
+		if !sent {
+			return errServiceAcceptNotSent
+		}
 	} else {
 		// The third branch reports from inside gmm_message.SendServiceAccept, which
 		// is where a build failure is visible — see the note there.
@@ -2906,6 +3180,9 @@ func HandleRegistrationComplete(ctx ctxt.Context, ue *context.AmfUe, accessType 
 	// it changes. The same applies if the configured value changes across an AMF
 	// restart while UE contexts restored from the database keep their UDM
 	// registration.
+
+	// Before the UE may be released below.
+	deliverPendingN1OnComplete(ue, accessType)
 
 	if ue.RegistrationRequest.UplinkDataStatus == nil &&
 		ue.RegistrationRequest.GetFOR() == nasMessage.FollowOnRequestNoPending {
