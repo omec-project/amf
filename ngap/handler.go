@@ -26,6 +26,7 @@ import (
 	"github.com/omec-project/amf/nas"
 	ngap_message "github.com/omec-project/amf/ngap/message"
 	"github.com/omec-project/amf/ngapconv"
+	"github.com/omec-project/amf/producer/callback"
 	"github.com/omec-project/amf/protos/sdcoreAmfServer"
 	"github.com/omec-project/amf/util"
 	"github.com/omec-project/nas/v2/nasMessage"
@@ -5650,7 +5651,8 @@ func recoverPendingMessageAfterStaleUeNgapID(
 // pageForPendingMessage pages amfUe for the message it still holds, if any, once the connection
 // that message was sent on turned out to be stale. It must be called on the UE's event channel.
 func pageForPendingMessage(amfUe *context.AmfUe, anType models.AccessType) {
-	if amfUe.N1N2Message == nil {
+	// A message with a FailureCause is not to be delivered to the UE any more.
+	if amfUe.N1N2Message == nil || amfUe.N1N2Message.FailureCause != "" {
 		amfUe.GmmLog.Infoln("released a stale UE context the gNB no longer knows; nothing was pending for it")
 		return
 	}
@@ -5674,7 +5676,10 @@ func pageForPendingMessage(amfUe *context.AmfUe, anType models.AccessType) {
 		amfUe.GmmLog.Errorf("build paging after a stale UE-NGAP-ID failed: %v", err)
 		// Paging was never sent, so no T3513 will fire to clear the transient state set
 		// above; reset it so the UE is not left in an OnGoingProcedurePaging conflict.
-		amfUe.N1N2Message = nil
+		// The message is kept until its sender has been told, as when T3513 runs out.
+		if callback.SendN1N2TransferFailureNotification(amfUe, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING) {
+			amfUe.N1N2Message = nil
+		}
 		amfUe.SetOnGoing(anType, &context.OnGoingProcedureWithPrio{
 			Procedure: context.OnGoingProcedureNothing,
 		})

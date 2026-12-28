@@ -205,7 +205,10 @@ func TestAStaleExpiryReportsNoFailedTransfer(t *testing.T) {
 					c.start(ranUe)
 					time.Sleep(50 * time.Millisecond) // the timer runs out behind the closure above
 				})
-				ue.RunOnEventChannel(t.Context(), func() {}) // behind the expiry
+				// Behind the expiry, until the sender has answered the notification it may have started.
+				for pending := true; pending; time.Sleep(time.Millisecond) {
+					ue.RunOnEventChannel(t.Context(), func() { pending = ue.N1N2Message != nil && ue.N1N2Message.Notifying })
+				}
 
 				want := int32(1)
 				if answered {

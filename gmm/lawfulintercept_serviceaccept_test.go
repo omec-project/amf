@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/omec-project/amf/context"
+	ngap_message "github.com/omec-project/amf/ngap/message"
 	"github.com/omec-project/nas/v2/nasMessage"
 	"github.com/omec-project/ngap/v2/ngapType"
 	"github.com/omec-project/openapi/v2/models"
@@ -94,15 +95,16 @@ func TestAServiceAcceptIsReportedWithTheServiceTypeRequested(t *testing.T) {
 	reportServiceAccept = func(_ *context.AmfUe, serviceType uint8) { reported = append(reported, serviceType) }
 	t.Cleanup(func() { reportServiceAccept = original })
 
+	setup := ngapType.PDUSessionResourceSetupListSUReq{}
+	ngap_message.AppendPDUSessionResourceSetupListSUReq(&setup, 1, *models.NewSnssai(1), nil, []byte{0x00})
+
 	for _, c := range []struct {
 		name             string
 		ueContextRequest bool
 		suList           ngapType.PDUSessionResourceSetupListSUReq
 	}{
 		{name: "in an INITIAL CONTEXT SETUP REQUEST", ueContextRequest: true},
-		{name: "in a PDU SESSION RESOURCE SETUP REQUEST", suList: ngapType.PDUSessionResourceSetupListSUReq{
-			List: []ngapType.PDUSessionResourceSetupItemSUReq{{PDUSessionID: ngapType.PDUSessionID{Value: 1}}},
-		}},
+		{name: "in a PDU SESSION RESOURCE SETUP REQUEST", suList: setup},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reported = nil
@@ -119,6 +121,7 @@ func TestAServiceAcceptIsReportedWithTheServiceTypeRequested(t *testing.T) {
 			ue.PlmnId = models.PlmnId{Mcc: "001", Mnc: "01"}
 			ran := context.NewAmfRanDefault()
 			ran.AnType = access
+			ran.Conn = &recordingConn{}
 			ue.RanUe[access] = &context.RanUe{
 				AmfUe: ue, Ran: ran, Log: zap.NewNop().Sugar(), UeContextRequest: c.ueContextRequest,
 			}

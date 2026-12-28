@@ -555,6 +555,11 @@ type N1N2Message struct {
 	// fields, readers the transfer procedure has already drained.
 	N1Msg  []byte
 	N2Info []byte
+	// FailureCause is set once the message is not to be delivered any more: it is pending only until
+	// its sender has been told of the failure, with this cause.
+	FailureCause models.N1N2MessageTransferCause `json:",omitempty"`
+	// Notifying is set while a notification of that failure is waiting for its answer.
+	Notifying bool `json:"-"`
 }
 
 // Payloads returns the N1 message and N2 information of a pending message.
