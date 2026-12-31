@@ -45,7 +45,7 @@ func sendDLNASTransportWithin(ue *context.RanUe, anType models.AccessType, paylo
 		logger.GmmLog.Error("RanUe is nil")
 		return false
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return false
@@ -90,7 +90,7 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 		logger.GmmLog.Errorln("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Errorln("AmfUe is nil")
 		return
@@ -128,7 +128,7 @@ func SendIdentityRequest(ue *context.RanUe, typeOfIdentity uint8) {
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -148,7 +148,7 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -208,7 +208,7 @@ func SendServiceAccept(ue *context.RanUe, anType models.AccessType, serviceType 
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -246,7 +246,7 @@ func SendAuthenticationReject(ue *context.RanUe, eapMsg string) {
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -266,16 +266,17 @@ func SendAuthenticationResult(ue *context.RanUe, eapSuccess bool, eapMsg string)
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	if ue.AmfUe == nil {
+	amfUe := ue.GetAmfUe()
+	if amfUe == nil {
 		logger.GmmLog.Errorln("AmfUe is nil")
 		return
 	}
 
-	ue.AmfUe.GmmLog.Infoln("send Authentication Result")
+	amfUe.GmmLog.Infoln("send Authentication Result")
 
-	nasMsg, err := BuildAuthenticationResult(ue.AmfUe, eapSuccess, eapMsg)
+	nasMsg, err := BuildAuthenticationResult(amfUe, eapSuccess, eapMsg)
 	if err != nil {
-		ue.AmfUe.GmmLog.Errorln(err.Error())
+		amfUe.GmmLog.Errorln(err.Error())
 		return
 	}
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
@@ -286,7 +287,7 @@ func SendServiceReject(ue *context.RanUe, pDUSessionStatus *[16]bool, cause uint
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -308,7 +309,7 @@ func SendRegistrationReject(ue *context.RanUe, cause5GMM uint8, eapMessage strin
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -337,7 +338,7 @@ func SendSecurityModeCommand(ue *context.RanUe, anType models.AccessType, eapSuc
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -386,7 +387,7 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return
@@ -489,7 +490,7 @@ func SendDeregistrationAccept(ue *context.RanUe) {
 		logger.GmmLog.Error("RanUe is nil")
 		return
 	}
-	amfUe := ue.AmfUe
+	amfUe := ue.GetAmfUe()
 	if amfUe == nil {
 		logger.GmmLog.Error("AmfUe is nil")
 		return

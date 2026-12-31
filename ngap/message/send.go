@@ -141,7 +141,7 @@ func sendToRanUeWithin(ue *context.RanUe, packet []byte, queueTimeout time.Durat
 		return false
 	}
 
-	if ue.AmfUe == nil {
+	if ue.GetAmfUe() == nil {
 		ue.Log.Warnln("AmfUe is nil")
 	}
 
@@ -271,7 +271,7 @@ func SendUEContextReleaseCommand(ue *context.RanUe, action context.RelAction, ca
 		return
 	}
 	ue.ReleaseAction = action
-	// One read: checking ue.AmfUe and then calling through it are two separate reads of
+	// One read: checking the field and then calling through it are two separate reads of
 	// a field another goroutine clears, so the call can land on the nil the check just
 	// ruled out.
 	if amfUe := ue.GetAmfUe(); amfUe != nil && ue.Ran != nil {
@@ -555,7 +555,7 @@ func SendHandoverPreparationFailure(sourceUe *context.RanUe, cause ngapType.Caus
 
 	sourceUe.Log.Infoln("send Handover Preparation Failure")
 
-	amfUe := sourceUe.AmfUe
+	amfUe := sourceUe.GetAmfUe()
 	if amfUe == nil {
 		sourceUe.Log.Errorln("amfUe is nil")
 		return
@@ -590,7 +590,7 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, cau
 
 	sourceUe.Log.Infoln("send Handover Request")
 
-	amfUe := sourceUe.AmfUe
+	amfUe := sourceUe.GetAmfUe()
 	if amfUe == nil {
 		sourceUe.Log.Errorln("amfUe is nil")
 		return
