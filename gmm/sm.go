@@ -281,6 +281,9 @@ func Authentication(ctx ctxt.Context, state *fsm.State, event fsm.EventType, arg
 		// clear authentication related data at exit
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
 		amfUe.GmmLog.Debugln(event)
+		// However the procedure ended, its AUTHENTICATION REQUEST is no longer to be retransmitted:
+		// T3560 runs only in 5GMM-COMMON-PROCEDURE-INITIATED (TS 24.501 table 10.2.2).
+		amfUe.StopT3560(args[ArgAccessType].(models.AccessType))
 		amfUe.AuthenticationCtx = nil
 		amfUe.AuthFailureCauseSynchFailureTimes = 0
 	default:
@@ -396,8 +399,7 @@ func SecurityMode(ctx ctxt.Context, state *fsm.State, event fsm.EventType, args 
 		accessType := args[ArgAccessType].(models.AccessType)
 		// stopping security mode command timer
 		amfUe.SecurityContextAvailable = false
-		amfUe.T3560.Stop()
-		amfUe.T3560 = nil
+		amfUe.StopT3560(accessType)
 		// Lawful Interception IRI-POI: this event leaves the access Deregistered.
 		reportAbortedRegistration(amfUe, accessType, false)
 		// SecurityModeAbortEvent always transitions SecurityMode -> Deregistered (see gmm/init.go), and
@@ -409,8 +411,7 @@ func SecurityMode(ctx ctxt.Context, state *fsm.State, event fsm.EventType, args 
 		logger.GmmLog.Debugln(event)
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
 		accessType := args[ArgAccessType].(models.AccessType)
-		amfUe.T3560.Stop()
-		amfUe.T3560 = nil
+		amfUe.StopT3560(accessType)
 		if err := NetworkInitiatedDeregistrationProcedure(ctx, amfUe, accessType); err != nil {
 			logger.GmmLog.Errorln(err)
 		}
@@ -429,7 +430,9 @@ func SecurityMode(ctx ctxt.Context, state *fsm.State, event fsm.EventType, args 
 		amfUe.PublishUeCtxtInfo(accessType)
 	case fsm.ExitEvent:
 		logger.GmmLog.Debugln(event)
-		return
+		// As at the exit from Authentication, for the SECURITY MODE COMMAND.
+		amfUe := args[ArgAmfUe].(*context.AmfUe)
+		amfUe.StopT3560(args[ArgAccessType].(models.AccessType))
 	default:
 		logger.GmmLog.Errorf("unknown event [%+v]", event)
 	}

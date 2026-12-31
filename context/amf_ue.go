@@ -222,6 +222,10 @@ type AmfUe struct {
 	T3565 *Timer `json:"t3565Value,omitempty"` // for NAS Notification
 	/* T3560 (for authentication request/security mode command retransmission) */
 	T3560 *Timer `json:"t3560Value,omitempty"`
+	// T3560AccessType is the access whose AUTHENTICATION REQUEST or SECURITY MODE COMMAND T3560
+	// guards. There is one T3560 per UE, so a procedure on one access stops it (StopT3560) only
+	// if it is that access's.
+	T3560AccessType models.AccessType `json:"-"`
 	/* T3550 (for registration accept retransmission) */
 	T3550 *Timer `json:"t3550Value,omitempty"`
 	// T3550AccessType is the access whose REGISTRATION ACCEPT T3550 guards. There is one T3550
@@ -1571,6 +1575,15 @@ func (ue *AmfUe) ClearRegistrationRequestData(accessType models.AccessType) {
 	}
 	ue.RetransmissionOfInitialNASMsg = false
 	ue.SetOnGoing(accessType, &OnGoingProcedureWithPrio{Procedure: OnGoingProcedureNothing})
+}
+
+// StopT3560 stops and clears T3560 if it guards a message sent over accessType. Like every use of
+// T3560, it must be called on the UE's event channel.
+func (ue *AmfUe) StopT3560(accessType models.AccessType) {
+	if ue.T3560 != nil && ue.T3560AccessType == accessType {
+		ue.T3560.Stop()
+		ue.T3560 = nil
+	}
 }
 
 // this method called when we are reusing the same uecontext during the registration procedure

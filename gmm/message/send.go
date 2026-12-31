@@ -143,6 +143,15 @@ func SendIdentityRequest(ue *context.RanUe, typeOfIdentity uint8) {
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 }
 
+// t3560Superseded reports whether t3560, started for accessType, has since been stopped or replaced
+// by a procedure on that access. T3560 is one per UE: once the other access has taken it over, it
+// says nothing about accessType, whose state alone then tells whether the procedure still runs.
+func t3560Superseded(ue *context.AmfUe, accessType models.AccessType, t3560 *context.Timer) bool {
+	return ue.T3560AccessType == accessType && ue.T3560 != t3560
+}
+
+// SendAuthenticationRequest must be called on the UE's event channel, for T3560 as SendNotification
+// for T3565.
 func SendAuthenticationRequest(ue *context.RanUe) {
 	if ue == nil {
 		logger.GmmLog.Error("RanUe is nil")
@@ -170,24 +179,28 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 
 	if context.AMF_Self().T3560Cfg.Enable {
 		cfg := context.AMF_Self().T3560Cfg
-		amfUe.T3560 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
+		accessType := models.ACCESSTYPE__3_GPP_ACCESS
+		if ue.Ran != nil {
+			accessType = ue.Ran.AccessType()
+		}
+		// This request replaces one still awaiting its answer, which must not be retransmitted.
+		amfUe.StopT3560(accessType)
+		var t3560 *context.Timer
+		t3560 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
 			amfUe.GmmLog.Warnf("T3560 expires, retransmit Authentication Request (retry: %d)", expireTimes)
 			ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 		}, func() {
 			amfUe.GmmLog.Warnf("T3560 Expires %d times, abort authentication procedure & ongoing 5GMM procedure",
 				cfg.MaxRetryTimes)
-			accessType := models.ACCESSTYPE__3_GPP_ACCESS
-			if ue.Ran != nil {
-				accessType = ue.Ran.AccessType()
-			}
 			// Remove() deletes the whole UE; publish the Del first or a resolved-SUPI subscriber is
 			// left stale in Kafka (the Add published on SUPI resolution never gets a matching Del).
 			// Serialized with the EventChannel so this can't race an in-flight NAS message for the
 			// same UE (e.g. a concurrent AuthenticationResponse publishing an Add). Re-checked inside
 			// the closure: an AuthenticationResponse already queued ahead of this one can advance the
-			// UE past Authentication before this runs, and this abort is then stale.
+			// UE past Authentication before this runs, and this abort is then stale. So it is if the
+			// UE is back in Authentication with another T3560.
 			amfUe.RunSerialized(func() {
-				if amfUe.State[accessType].Current() != context.Authentication {
+				if amfUe.State[accessType].Current() != context.Authentication || t3560Superseded(amfUe, accessType, t3560) {
 					amfUe.GmmLog.Infof("T3560 abort for accessType[%v] is stale (state is now %v); skipping removal",
 						accessType, amfUe.State[accessType].Current())
 					return
@@ -198,6 +211,8 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 				amfUe.Remove()
 			})
 		})
+		amfUe.T3560 = t3560
+		amfUe.T3560AccessType = accessType
 	}
 }
 
@@ -354,7 +369,10 @@ func SendSecurityModeCommand(ue *context.RanUe, anType models.AccessType, eapSuc
 
 	if context.AMF_Self().T3560Cfg.Enable {
 		cfg := context.AMF_Self().T3560Cfg
-		amfUe.T3560 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
+		// This command replaces one still awaiting its answer, which must not be retransmitted.
+		amfUe.StopT3560(anType)
+		var t3560 *context.Timer
+		t3560 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
 			amfUe.GmmLog.Warnf("T3560 expires, retransmit Security Mode Command (retry: %d)", expireTimes)
 			ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 		}, func() {
@@ -364,9 +382,10 @@ func SendSecurityModeCommand(ue *context.RanUe, anType models.AccessType, eapSuc
 			// Serialized with the EventChannel so this can't race an in-flight NAS message for the
 			// same UE (e.g. a concurrent SecurityModeComplete publishing a Mod). Re-checked inside the
 			// closure: a response already queued ahead of this one can advance the UE past
-			// SecurityMode before this runs, and this abort is then stale.
+			// SecurityMode before this runs, and this abort is then stale. So it is if the UE is back
+			// in SecurityMode with another T3560.
 			amfUe.RunSerialized(func() {
-				if amfUe.State[anType].Current() != context.SecurityMode {
+				if amfUe.State[anType].Current() != context.SecurityMode || t3560Superseded(amfUe, anType, t3560) {
 					amfUe.GmmLog.Infof("T3560 abort for accessType[%v] is stale (state is now %v); skipping removal",
 						anType, amfUe.State[anType].Current())
 					return
@@ -377,6 +396,8 @@ func SendSecurityModeCommand(ue *context.RanUe, anType models.AccessType, eapSuc
 				amfUe.Remove()
 			})
 		})
+		amfUe.T3560 = t3560
+		amfUe.T3560AccessType = anType
 	}
 }
 
