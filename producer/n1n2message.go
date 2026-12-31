@@ -329,7 +329,12 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			transferErr = models.NewN1N2MessageTransferError(*probDetails)
 			return nil, "", nil, transferErr
 		}
-		ue.T3513.Stop()
+		// None runs if T3513 is disabled, or once its last expiry or an earlier preemption has ended the
+		// paging. Cleared, so that a retransmission already queued finds it is no longer the UE's T3513.
+		if ue.T3513 != nil {
+			ue.T3513.Stop()
+			ue.T3513 = nil // clear the timer
+		}
 		callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 	case context.OnGoingProcedureRegistration:
 		probDetails := utils.ProblemDetailsWithCause("Registration ongoing", http.StatusConflict, "Registration is ongoing", utils.CauseTemporaryRejectRegistrationOngoing)

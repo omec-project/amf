@@ -563,8 +563,11 @@ func ContextSetup(ctx ctxt.Context, state *fsm.State, event fsm.EventType, args 
 			logger.GmmLog.Errorln("invalid type assertion for ArgAccessType")
 			return
 		}
-		amfUe.T3550.Stop()
-		amfUe.T3550 = nil
+		// As at ContextSetupFailEvent: only this access's T3550, and none runs if it is disabled.
+		if amfUe.T3550 != nil && amfUe.T3550AccessType == accessType {
+			amfUe.T3550.Stop()
+			amfUe.T3550 = nil
+		}
 		amfUe.State[accessType].Set(context.Registered)
 		if err := NetworkInitiatedDeregistrationProcedure(ctx, amfUe, accessType); err != nil {
 			logger.GmmLog.Errorln(err)
