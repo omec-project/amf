@@ -27,13 +27,8 @@ func failingUE(state fsm.StateType) *context.AmfUe {
 func startT3560(t *testing.T, ue *context.AmfUe, access models.AccessType) *context.Timer {
 	t.Helper()
 	t3560 := context.NewTimer(time.Hour, 0, func(int32) {}, func() {})
-	ue.T3560 = t3560
-	ue.T3560AccessType = access
-	t.Cleanup(func() {
-		if ue.T3560 == t3560 { // a stopped Timer cannot be stopped again
-			t3560.Stop()
-		}
-	})
+	ue.SetT3560(access, t3560)
+	t.Cleanup(func() { ue.StopT3560(access) })
 	return t3560
 }
 
@@ -52,27 +47,27 @@ func TestAFailedProcedureStopsT3560(t *testing.T) {
 		{context.SecurityMode, SecurityModeFailEvent},
 		{context.SecurityMode, SecurityModeAbortEvent},
 	} {
-		for _, owner := range []models.AccessType{access, models.ACCESSTYPE_NON_3_GPP_ACCESS} {
-			t.Run(string(c.event)+" with the T3560 of "+string(owner), func(t *testing.T) {
-				ue := failingUE(c.state)
-				t3560 := startT3560(t, ue, owner)
+		t.Run(string(c.event), func(t *testing.T) {
+			const other = models.ACCESSTYPE_NON_3_GPP_ACCESS
+			ue := failingUE(c.state)
+			startT3560(t, ue, access)
+			othersT3560 := startT3560(t, ue, other)
 
-				if err := GmmFSM.SendEvent(t.Context(), ue.State[access], c.event,
-					fsm.ArgsType{ArgAmfUe: ue, ArgAccessType: access}); err != nil {
-					t.Fatalf("SendEvent: %v", err)
-				}
+			if err := GmmFSM.SendEvent(t.Context(), ue.State[access], c.event,
+				fsm.ArgsType{ArgAmfUe: ue, ArgAccessType: access}); err != nil {
+				t.Fatalf("SendEvent: %v", err)
+			}
 
-				if !ue.State[access].Is(context.Deregistered) {
-					t.Fatalf("state = %v, want Deregistered", ue.State[access].Current())
-				}
-				if owner == access && ue.T3560 != nil {
-					t.Error("T3560 still runs after the procedure ended")
-				}
-				if owner != access && ue.T3560 != t3560 {
-					t.Error("the failure stopped the other access's T3560")
-				}
-			})
-		}
+			if !ue.State[access].Is(context.Deregistered) {
+				t.Fatalf("state = %v, want Deregistered", ue.State[access].Current())
+			}
+			if ue.GetT3560(access) != nil {
+				t.Error("T3560 still runs after the procedure ended")
+			}
+			if ue.GetT3560(other) != othersT3560 {
+				t.Error("the failure stopped the other access's T3560")
+			}
+		})
 	}
 }
 
@@ -98,7 +93,7 @@ func TestAnUnexpectedMessageStopsT3560(t *testing.T) {
 			if !ue.State[access].Is(context.Deregistered) {
 				t.Fatalf("state = %v, want Deregistered", ue.State[access].Current())
 			}
-			if ue.T3560 != nil {
+			if ue.GetT3560(access) != nil {
 				t.Error("T3560 still runs after the UE returned to Deregistered")
 			}
 		})

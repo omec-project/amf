@@ -837,16 +837,24 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 		cfg := context.AMF_Self().T3513Cfg
 		var t3513 *context.Timer
 		t3513 = context.NewTimer(cfg.ExpireTime, cfg.MaxRetryTimes, func(expireTimes int32) {
-			ue.GmmLog.Warnf("T3513 expires, retransmit Paging (retry: %d)", expireTimes)
-			context.AMF_Self().AmfRanPool.Range(func(key, value any) bool {
-				ran := value.(*context.AmfRan)
-				for _, item := range ran.SupportedTAListSnapshot() {
-					if context.InTaiList(item.Tai, taiList) {
-						SendToRan(ran, ngapBuf)
-						break
-					}
+			// Serialized with the UE's messages, and only while T3513 is still this timer: an expiry
+			// can be under way when the UE answers the paging. The sends wait only a bounded time for
+			// the load balancer, so that they do not hold up those messages.
+			ue.RunSerialized(func() {
+				if ue.T3513 != t3513 {
+					return
 				}
-				return true
+				ue.GmmLog.Warnf("T3513 expires, retransmit Paging (retry: %d)", expireTimes)
+				context.AMF_Self().AmfRanPool.Range(func(key, value any) bool {
+					ran := value.(*context.AmfRan)
+					for _, item := range ran.SupportedTAListSnapshot() {
+						if context.InTaiList(item.Tai, taiList) {
+							SendToRanWithin(ran, ngapBuf, RetryQueueTimeout)
+							break
+						}
+					}
+					return true
+				})
 			})
 		}, func() {
 			ue.GmmLog.Warnf("T3513 expires %d times, abort paging procedure", cfg.MaxRetryTimes)

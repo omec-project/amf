@@ -91,7 +91,7 @@ func TestEveryFailedProcedureAccountsForTheRegistrationItEnds(t *testing.T) {
 	} {
 		calls := observeAbortedRegistrations(t)
 		ue := procedureUE(c.state)
-		ue.T3560 = context.NewTimer(time.Hour, 0, func(int32) {}, func() {})
+		ue.SetT3560(access, context.NewTimer(time.Hour, 0, func(int32) {}, func() {}))
 		var stateAtReport fsm.StateType
 		inner := reportAbortedRegistration
 		reportAbortedRegistration = func(u *context.AmfUe, a models.AccessType, removed bool) {
@@ -109,9 +109,7 @@ func TestEveryFailedProcedureAccountsForTheRegistrationItEnds(t *testing.T) {
 		if stateAtReport != c.state {
 			t.Errorf("%s in %s reported with the access already %s", c.event, c.state, stateAtReport)
 		}
-		if ue.T3560 != nil {
-			ue.T3560.Stop()
-		}
+		ue.StopT3560(access)
 	}
 }
 
