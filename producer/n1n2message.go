@@ -131,6 +131,9 @@ func queuedTransferRequest(requestData *models.N1N2MessageTransferReqData) model
 //   - TransferErr: if AMF reject the request due to procedure error, e.g. UE has an ongoing procedure.
 //
 // see TS 29.518 6.1.3.5.3.1 for more details.
+//
+// It must be called on the UE's event channel, as DispatchSbiMsg does through ProducerHandler: T3513, which
+// it stops, clears and starts, is used only there.
 func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 	n1n2MessageTransferRequest models.N1N2MessageTransferRequest) (
 	n1n2MessageTransferRspData *models.N1N2MessageTransferRspData,
@@ -329,12 +332,8 @@ func N1N2MessageTransferProcedure(ueContextID string, reqUri string,
 			transferErr = models.NewN1N2MessageTransferError(*probDetails)
 			return nil, "", nil, transferErr
 		}
-		// None runs if T3513 is disabled, or once its last expiry or an earlier preemption has ended the
-		// paging. Cleared, so that a retransmission already queued finds it is no longer the UE's T3513.
-		if ue.T3513 != nil {
-			ue.T3513.Stop()
-			ue.T3513 = nil // clear the timer
-		}
+		// Ended here, since this request may start no paging of its own.
+		ue.EndPaging()
 		callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 	case context.OnGoingProcedureRegistration:
 		probDetails := utils.ProblemDetailsWithCause("Registration ongoing", http.StatusConflict, "Registration is ongoing", utils.CauseTemporaryRejectRegistrationOngoing)

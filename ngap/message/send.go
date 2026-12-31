@@ -866,12 +866,16 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 					ue.GmmLog.Infoln("T3513 abort is stale (the timer was stopped or replaced); nothing to do")
 					return
 				}
-				ue.T3513 = nil // clear the timer
+				ue.EndPaging()
 				if ue.GetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
 					callback.SendN1N2TransferFailureNotification(ue, models.N1N2MESSAGETRANSFERCAUSE_UE_NOT_RESPONDING)
 				}
 			})
 		})
+		// Another paging may be under way, for another message: this one replaces it.
+		if ue.T3513 != nil {
+			ue.T3513.Stop()
+		}
 		ue.T3513 = t3513
 	}
 }

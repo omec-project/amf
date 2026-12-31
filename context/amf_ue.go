@@ -1912,6 +1912,26 @@ func (ue *AmfUe) GetOnGoing(anType models.AccessType) OnGoingProcedureWithPrio {
 	return *ue.OnGoing[anType]
 }
 
+// EndPaging stops and clears T3513, if it runs, and leaves no paging ongoing, on either access: there is
+// one T3513 per UE. Cleared, so that a retransmission already queued finds it is no longer the UE's T3513.
+// Left recorded as ongoing, a paging that is over would have later requests refused. It must be called on
+// the UE's event channel, as whatever uses T3513.
+func (ue *AmfUe) EndPaging() {
+	if ue.T3513 != nil {
+		ue.T3513.Stop()
+		ue.T3513 = nil // clear the timer
+	}
+
+	ue.Mutex.Lock()
+	defer ue.Mutex.Unlock()
+
+	for anType, onGoing := range ue.OnGoing {
+		if onGoing.Procedure == OnGoingProcedurePaging {
+			ue.OnGoing[anType] = &OnGoingProcedureWithPrio{Procedure: OnGoingProcedureNothing}
+		}
+	}
+}
+
 func (ue *AmfUe) RemoveAmPolicyAssociation() {
 	ue.AmPolicyAssociation = nil
 	ue.PolicyAssociationId = ""

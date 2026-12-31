@@ -12,11 +12,11 @@ import (
 	"github.com/omec-project/util/fsm"
 )
 
-// A request of a higher paging priority preempts an ongoing paging, which need not have a T3513: it can
-// be disabled in the configuration, or its last expiry can have cleared it. One that runs is stopped and
-// cleared, so that a retransmission already queued is not sent, and so that a second preemption does not
-// stop it again. The preempting requests here have skipInd set, so they start no paging of their own.
-func TestAPreemptedPagingLeavesNoT3513(t *testing.T) {
+// A request of a higher paging priority preempts an ongoing paging, which has no T3513 if that is
+// disabled in the configuration. One that runs is stopped and cleared, so that a retransmission already
+// queued is not sent. The paging is then over, even though the preempting request, which has skipInd
+// set, starts none of its own: a later request with no priority must not be refused because of it.
+func TestAPreemptedPagingIsOver(t *testing.T) {
 	const access = models.ACCESSTYPE__3_GPP_ACCESS
 	for name, running := range map[string]bool{"T3513 running": true, "no T3513": false} {
 		t.Run(name, func(t *testing.T) {
@@ -29,11 +29,11 @@ func TestAPreemptedPagingLeavesNoT3513(t *testing.T) {
 				ue.T3513 = context.NewTimer(time.Hour, 0, func(int32) {}, func() {})
 			}
 
-			for range 2 {
+			for _, ppi := range []int32{1, 0} { // preempts the ongoing paging, then has no priority
 				data := models.NewN1N2MessageTransferReqData()
 				data.SetN1MessageContainer(*models.NewN1MessageContainer(models.N1MESSAGECLASS_LPP,
 					*models.NewRefToBinaryData("n1")))
-				data.SetPpi(1) // a higher paging priority than the ongoing paging's
+				data.SetPpi(ppi)
 				data.SetSkipInd(true)
 				request := models.NewN1N2MessageTransferRequest()
 				request.SetJsonData(*data)
@@ -42,13 +42,16 @@ func TestAPreemptedPagingLeavesNoT3513(t *testing.T) {
 				rspData, _, problem, transferErr := N1N2MessageTransferProcedure(ue.GetSupi(), n1n2MessagesURI, *request)
 
 				if problem != nil || transferErr != nil {
-					t.Fatalf("ProblemDetails %+v, transfer error %+v; want neither", problem, transferErr)
+					t.Fatalf("PPI %d: ProblemDetails %+v, transfer error %+v; want neither", ppi, problem, transferErr)
 				}
 				if got := rspData.GetCause(); got != models.N1N2MESSAGETRANSFERCAUSE_N1_MSG_NOT_TRANSFERRED {
-					t.Fatalf("cause %q, want %s", got, models.N1N2MESSAGETRANSFERCAUSE_N1_MSG_NOT_TRANSFERRED)
+					t.Fatalf("PPI %d: cause %q, want %s", ppi, got, models.N1N2MESSAGETRANSFERCAUSE_N1_MSG_NOT_TRANSFERRED)
 				}
 				if ue.T3513 != nil {
 					t.Fatal("T3513 is still recorded after the paging was preempted")
+				}
+				if got := ue.GetOnGoing(access).Procedure; got != context.OnGoingProcedureNothing {
+					t.Fatalf("ongoing procedure = %q after the paging was preempted, want %q", got, context.OnGoingProcedureNothing)
 				}
 			}
 		})

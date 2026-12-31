@@ -53,3 +53,51 @@ func TestAPolicyUpdatePagesTheUeOnItsEventChannel(t *testing.T) {
 		})
 	}
 }
+
+// A policy update can find the UE already being paged for another message. If its own paging cannot be
+// built, that paging goes on, with its priority and with the T3513 that reports the message as failed in
+// the end. If there was none, none is recorded.
+func TestAPolicyUpdateThatCannotPageLeavesAnEarlierPagingAlone(t *testing.T) {
+	const access = models.ACCESSTYPE__3_GPP_ACCESS
+	for name, earlier := range map[string]context.OnGoingProcedureWithPrio{
+		"paging":    {Procedure: context.OnGoingProcedurePaging, Ppi: 5},
+		"no paging": {Procedure: context.OnGoingProcedureNothing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ue := resultUe(t, "imsi-208930100009962")
+			ue.Guti = "20893cafe0000000001"
+			ue.RegistrationArea[access] = nil // so that BuildPaging fails
+			ue.AmPolicyAssociation = &models.PolicyAssociation{}
+			ue.PolicyAssociationId = "policy-9962"
+			ue.SetOnGoing(access, &earlier)
+			var t3513 *context.Timer
+			if earlier.Procedure == context.OnGoingProcedurePaging {
+				t3513 = context.NewTimer(time.Hour, 0, func(int32) {}, func() {})
+				t.Cleanup(t3513.Stop)
+				ue.T3513 = t3513
+			}
+
+			if problem := AmPolicyControlUpdateNotifyUpdateProcedure(ue.PolicyAssociationId, models.PolicyUpdate{}); problem != nil {
+				t.Fatalf("the policy update was refused: %+v", problem)
+			}
+
+			deadline := time.Now().Add(5 * time.Second)
+			for handled := false; !handled; {
+				if time.Now().After(deadline) {
+					t.Fatal("the policy update never tried to reach the UE")
+				}
+				ue.RunOnEventChannel(t.Context(), func() {
+					if handled = ue.ConfigurationUpdateMessage != nil; !handled {
+						return
+					}
+					if got := ue.GetOnGoing(access); got != earlier {
+						t.Errorf("ongoing procedure = %+v, want %+v", got, earlier)
+					}
+					if ue.T3513 != t3513 {
+						t.Error("the earlier paging's T3513 was replaced or cleared")
+					}
+				})
+			}
+		})
+	}
+}

@@ -96,6 +96,84 @@ func TestALastExpiryClearsTheTimerOnTheEventChannel(t *testing.T) {
 	}
 }
 
+// The last expiry of T3513 ends the paging, whichever access it was for, and no other procedure. Left
+// recorded as ongoing, it would have later transfers refused until the UE connects by itself.
+func TestTheLastT3513ExpiryEndsThePaging(t *testing.T) {
+	const (
+		access = models.ACCESSTYPE__3_GPP_ACCESS
+		other  = models.ACCESSTYPE_NON_3_GPP_ACCESS
+	)
+	self := context.AMF_Self()
+	original := self.T3513Cfg
+	t.Cleanup(func() { self.T3513Cfg = original })
+	self.T3513Cfg = factory.TimerValue{Enable: true, ExpireTime: time.Millisecond}
+
+	for _, c := range []struct {
+		paged, untouched models.AccessType
+		procedure        context.OnGoingProcedure // on the untouched access
+	}{
+		{access, other, context.OnGoingProcedureRegistration},
+		{other, access, context.OnGoingProcedureN2Handover},
+	} {
+		t.Run(string(c.paged), func(t *testing.T) {
+			ue := relayingUe(t).GetAmfUe()
+			ue.TxLog = logger.GmmLog
+			ue.OnGoing = map[models.AccessType]*context.OnGoingProcedureWithPrio{
+				c.paged:     {Procedure: context.OnGoingProcedurePaging, Ppi: 5},
+				c.untouched: {Procedure: c.procedure},
+			}
+			ue.SetEventChannel(t.Context())
+			t.Cleanup(ue.Remove)
+			ue.RunOnEventChannel(t.Context(), func() { ngap_message.SendPaging(ue, nil) })
+
+			deadline := time.Now().Add(5 * time.Second)
+			for cleared := false; !cleared; {
+				if time.Now().After(deadline) {
+					t.Fatal("T3513 never ran out")
+				}
+				ue.RunOnEventChannel(t.Context(), func() { cleared = ue.T3513 == nil })
+			}
+
+			if got := ue.GetOnGoing(c.paged); got.Procedure != context.OnGoingProcedureNothing || got.Ppi != 0 {
+				t.Errorf("ongoing procedure = %+v after the paging failed, want none", got)
+			}
+			if got := ue.GetOnGoing(c.untouched).Procedure; got != c.procedure {
+				t.Errorf("the other access's procedure = %q, want %q", got, c.procedure)
+			}
+		})
+	}
+}
+
+// A paging for one message can replace one still under way for another, whose T3513 is then stopped.
+func TestANewPagingStopsTheT3513ItReplaces(t *testing.T) {
+	self := context.AMF_Self()
+	original := self.T3513Cfg
+	t.Cleanup(func() { self.T3513Cfg = original })
+	self.T3513Cfg = factory.TimerValue{Enable: true, ExpireTime: time.Hour}
+
+	ue := relayingUe(t).GetAmfUe()
+	ue.TxLog = logger.GmmLog
+	ue.SetEventChannel(t.Context())
+	t.Cleanup(ue.Remove)
+
+	var expiries atomic.Int32
+	replaced := context.NewTimer(5*time.Millisecond, 100000, func(int32) { expiries.Add(1) }, func() {})
+	ue.RunOnEventChannel(t.Context(), func() {
+		ue.T3513 = replaced
+		ngap_message.SendPaging(ue, nil)
+		if ue.T3513 == replaced {
+			t.Error("the new paging did not record its own T3513")
+		}
+	})
+	time.Sleep(20 * time.Millisecond) // an expiry under way when the timer was stopped may still run
+	before := expiries.Load()
+	time.Sleep(50 * time.Millisecond)
+	if after := expiries.Load(); after != before {
+		t.Errorf("the replaced T3513 expired %d more times", after-before)
+	}
+	ue.RunOnEventChannel(t.Context(), ue.EndPaging)
+}
+
 // An expiry can be queued behind messages that stop its timer and start the next one. It must then
 // leave the new procedure alone: here it would remove a UE whose second deregistration has only
 // just started.
