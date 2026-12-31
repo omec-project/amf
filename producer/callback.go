@@ -283,15 +283,17 @@ func AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 				}
 
 				ue.ConfigurationUpdateMessage = message
-				ue.SetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS, &context.OnGoingProcedureWithPrio{
-					Procedure: context.OnGoingProcedurePaging,
-				})
 
+				// Built before it is recorded as ongoing: if that fails, no T3513 is started to end it, and
+				// a paging already under way for another message goes on.
 				pkg, err := ngap_message.BuildPaging(ue, nil, false)
 				if err != nil {
 					logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
 					return
 				}
+				ue.SetOnGoing(models.ACCESSTYPE__3_GPP_ACCESS, &context.OnGoingProcedureWithPrio{
+					Procedure: context.OnGoingProcedurePaging,
+				})
 				ngap_message.SendPaging(ue, pkg)
 			}
 		})

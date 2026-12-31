@@ -85,9 +85,10 @@ var (
 // retransmitWhile sends nasMsg to amfUe again on a timer's expiry, and logs it. It does so on the UE's
 // event channel, where its messages stop and clear the timer, and only while current reports that the
 // timer is still the one recorded: an expiry can be under way when the timer is stopped, and the
-// message must not follow the procedure that sent it. Nor is it sent over a connection that has been
-// released or given to another UE context since. The send waits only a bounded time for the load
-// balancer, so that it does not hold up the UE's messages.
+// message must not follow the procedure that sent it. Nor is it sent if the connection has been released
+// or given to another UE context by then. That is checked as the send starts and not held through it, as
+// for any other downlink message: a release waits for no send, which can block on the RAN's socket. The
+// send waits only a bounded time for the load balancer, so that it does not hold up the UE's messages.
 func retransmitWhile(amfUe *context.AmfUe, ue *context.RanUe, nasMsg []byte, current func() bool,
 	format string, expireTimes int32,
 ) {

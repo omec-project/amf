@@ -180,6 +180,41 @@ func TestAContextSetupFailureLeavesTheOtherAccessesT3550(t *testing.T) {
 	}
 }
 
+// TestANetworkDeregistrationDuringContextSetupStopsOnlyItsT3550: the deregistration ends the
+// registration whose REGISTRATION ACCEPT T3550 guards, but not one on the other access, and there may
+// be no T3550, which can be disabled in the configuration.
+func TestANetworkDeregistrationDuringContextSetupStopsOnlyItsT3550(t *testing.T) {
+	disableKafkaForRelayTest(t)
+	const access = models.ACCESSTYPE__3_GPP_ACCESS
+	for _, c := range []struct {
+		name        string
+		timerAccess models.AccessType // empty: no T3550
+		keeps       bool
+	}{
+		{"none", "", false},
+		{"this access's", access, false},
+		{"the other access's", models.ACCESSTYPE_NON_3_GPP_ACCESS, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ue := procedureUE(context.ContextSetup)
+			if c.timerAccess != "" {
+				ue.T3550 = context.NewTimer(time.Hour, 0, func(int32) {}, func() {})
+				ue.T3550AccessType = c.timerAccess
+			}
+
+			ContextSetup(t.Context(), ue.State[access], NwInitiatedDeregistrationEvent,
+				fsm.ArgsType{ArgAmfUe: ue, ArgAccessType: access})
+
+			if got := ue.T3550 != nil; got != c.keeps {
+				t.Errorf("T3550 recorded = %t, want %t", got, c.keeps)
+			}
+			if ue.T3550 != nil {
+				ue.T3550.Stop()
+			}
+		})
+	}
+}
+
 // TestANetworkDeregistrationThatRemovesTheUEAccountsForTheOtherAccess: a network-initiated
 // deregistration of an unconnected UE removes the UE context, and a registration on the other
 // access with it, so the removal is handed to lawfulintercept.ReportAbortedRegistration, which
