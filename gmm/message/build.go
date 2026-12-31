@@ -486,7 +486,7 @@ func BuildDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrat
 	}
 	m.DeregistrationRequestUETerminatedDeregistration = deregistrationRequest
 
-	if ue != nil && ue.AmfUe != nil {
+	if amfUe := ue.GetAmfUe(); amfUe != nil {
 		m.SecurityHeader = nas.SecurityHeader{
 			ProtocolDiscriminator: nasMessage.Epd5GSMobilityManagementMessage,
 			SecurityHeaderType:    nas.SecurityHeaderTypeIntegrityProtectedAndCiphered,
@@ -500,7 +500,7 @@ func BuildDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrat
 		default:
 			logger.GmmLog.Errorf("invalid access network type: %d", accessType)
 		}
-		return nas_security.Encode(ue.AmfUe, m, anType)
+		return nas_security.Encode(amfUe, m, anType)
 	}
 	return m.PlainNasEncode()
 }
