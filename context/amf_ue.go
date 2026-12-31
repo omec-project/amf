@@ -220,8 +220,10 @@ type AmfUe struct {
 	T3513 *Timer `json:"t3513Value,omitempty"` // for paging
 	/* T3565(Notification) */
 	T3565 *Timer `json:"t3565Value,omitempty"` // for NAS Notification
-	/* T3560 (for authentication request/security mode command retransmission) */
-	T3560 *Timer `json:"t3560Value,omitempty"`
+	// t3560 holds, for each access, the timer that retransmits the AUTHENTICATION REQUEST or
+	// SECURITY MODE COMMAND sent over it. Use GetT3560, SetT3560 and StopT3560. Not persisted: a
+	// timer does not outlive the process that runs it.
+	t3560 map[models.AccessType]*Timer
 	/* T3550 (for registration accept retransmission) */
 	T3550 *Timer `json:"t3550Value,omitempty"`
 	// T3550AccessType is the access whose REGISTRATION ACCEPT T3550 guards. There is one T3550
@@ -1571,6 +1573,40 @@ func (ue *AmfUe) ClearRegistrationRequestData(accessType models.AccessType) {
 	}
 	ue.RetransmissionOfInitialNASMsg = false
 	ue.SetOnGoing(accessType, &OnGoingProcedureWithPrio{Procedure: OnGoingProcedureNothing})
+}
+
+// GetT3560 returns the T3560 of accessType, nil if none is running. A timer's callback compares it
+// with its own timer, on the UE's event channel, to tell whether that has been stopped or replaced.
+func (ue *AmfUe) GetT3560(accessType models.AccessType) *Timer {
+	ue.Mutex.Lock()
+	defer ue.Mutex.Unlock()
+
+	return ue.t3560[accessType]
+}
+
+// SetT3560 records t3560 as the T3560 of accessType, and stops the one it replaces, if any.
+func (ue *AmfUe) SetT3560(accessType models.AccessType, t3560 *Timer) {
+	ue.Mutex.Lock()
+	defer ue.Mutex.Unlock()
+
+	if old := ue.t3560[accessType]; old != nil {
+		old.Stop()
+	}
+	if ue.t3560 == nil {
+		ue.t3560 = make(map[models.AccessType]*Timer)
+	}
+	ue.t3560[accessType] = t3560
+}
+
+// StopT3560 stops and clears the T3560 of accessType, if any. The other access's is left running.
+func (ue *AmfUe) StopT3560(accessType models.AccessType) {
+	ue.Mutex.Lock()
+	defer ue.Mutex.Unlock()
+
+	if t3560 := ue.t3560[accessType]; t3560 != nil {
+		t3560.Stop()
+		delete(ue.t3560, accessType)
+	}
 }
 
 // this method called when we are reusing the same uecontext during the registration procedure

@@ -2880,10 +2880,7 @@ func HandleAuthenticationResponse(ctx ctxt.Context, ue *context.AmfUe, accessTyp
 
 	ranUe := ue.GetRanUe(accessType)
 
-	if ue.T3560 != nil {
-		ue.T3560.Stop()
-		ue.T3560 = nil // clear the timer
-	}
+	ue.StopT3560(accessType)
 
 	if ue.AuthenticationCtx == nil {
 		return fmt.Errorf("ue authentication context is nil")
@@ -3062,10 +3059,7 @@ func HandleAuthenticationFailure(ctx ctxt.Context, ue *context.AmfUe, anType mod
 
 	ranUe := ue.GetRanUe(anType)
 
-	if ue.T3560 != nil {
-		ue.T3560.Stop()
-		ue.T3560 = nil // clear the timer
-	}
+	ue.StopT3560(anType)
 
 	cause5GMM := authenticationFailure.GetCauseValue()
 
@@ -3206,10 +3200,7 @@ func HandleSecurityModeComplete(ctx ctxt.Context, ue *context.AmfUe, anType mode
 		return fmt.Errorf("NAS message integrity check failed")
 	}
 
-	if ue.T3560 != nil {
-		ue.T3560.Stop()
-		ue.T3560 = nil // clear the timer
-	}
+	ue.StopT3560(anType)
 
 	if ue.SecurityContextIsValid() {
 		// update Kgnb/Kn3iwf
@@ -3255,10 +3246,7 @@ func HandleSecurityModeReject(ue *context.AmfUe, anType models.AccessType,
 ) error {
 	ue.GmmLog.Info("Handle Security Mode Reject")
 
-	if ue.T3560 != nil {
-		ue.T3560.Stop()
-		ue.T3560 = nil // clear the timer
-	}
+	ue.StopT3560(anType)
 
 	cause := securityModeReject.GetCauseValue()
 	ue.GmmLog.Warnf("Reject Cause: %s", nasMessage.Cause5GMMToString(cause))
